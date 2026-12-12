@@ -2,6 +2,7 @@ package com.justdraw.wireframe
 
 import android.app.Application
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,7 @@ import com.justdraw.wireframe.data.ProjectStore
 import com.justdraw.wireframe.model.Bounds
 import com.justdraw.wireframe.model.BlockDef
 import com.justdraw.wireframe.model.Document
+import com.justdraw.wireframe.model.GroupInfo
 import com.justdraw.wireframe.model.Handle
 import com.justdraw.wireframe.model.Page
 import com.justdraw.wireframe.model.Recognizer
@@ -33,7 +35,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.round
+
+data class Guide(val vertical: Boolean, val pos: Float)
 
 data class EditorUi(
     val loaded: Boolean = false,
@@ -49,6 +54,8 @@ data class EditorUi(
     val snap: Boolean = true,
     val freehand: Boolean = false,
     val customColors: List<Int> = emptyList(),
+    val marquee: Rect? = null,
+    val guides: List<Guide> = emptyList(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
 ) {
@@ -92,6 +99,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var liveBefore: Document? = null
     private var liveDirty = false
     private var dragInfo: DragInfo? = null
+    private var pageClipboard: Page? = null
 
     init {
         viewModelScope.launch {
@@ -129,7 +137,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 doc = doc,
                 projects = projects,
                 selection = emptySet(),
-                tool = Tool.DRAW
+                tool = Tool.DRAW,
+                marquee = null,
+                guides = emptyList()
             )
         }
         refreshFlags()
@@ -217,6 +227,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         setDoc(next)
     }
 
+    /** Изменение без записи в историю (служебное: свёрнутость групп). */
+    private fun mutateDoc(block: (Document) -> Document) {
+        val cur = _ui.value.doc
+        val next = block(cur)
+        if (next == cur) return
+        _ui.update { it.copy(doc = next) }
+        scheduleSave()
+    }
+
     private fun setDoc(doc: Document, keepSelection: Boolean = true) {
         _ui.update { st ->
             val valid = if (keepSelection) {
@@ -234,7 +253,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         endLive()
         val prev = past.removeLastOrNull() ?: return
         future.addLast(_ui.value.doc)
-        _ui.update { it.copy(doc = prev, selection = emptySet()) }
+        _ui.update { it.copy(doc = prev, selection = emptySet(), marquee = null, guides = emptyList()) }
         scheduleSave()
         refreshFlags()
     }
@@ -243,7 +262,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         endLive()
         val next = future.removeLastOrNull() ?: return
         past.addLast(_ui.value.doc)
-        _ui.update { it.copy(doc = next, selection = emptySet()) }
+        _ui.update { it.copy(doc = next, selection = emptySet(), marquee = null, guides = emptyList()) }
         scheduleSave()
         refreshFlags()
     }
@@ -267,7 +286,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTool(tool: Tool) {
         endLive()
-        _ui.update { it.copy(tool = tool) }
+        _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList()) }
     }
 
     // ---------- сетка, колонки, холст ----------
@@ -331,6 +350,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(scale = scale, offset = offset) }
     }
 
+    /** Вписать при следующем изменении размера холста (например, при входе в полный экран). */
+    fun fitToScreen() {
+        pendingFit = true
+        resetView()
+    }
+
     fun toWorld(p: Offset): Offset {
         val st = _ui.value
         return (p - st.offset) / st.scale
@@ -357,6 +382,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (length < 14f) {
             val hit = topmostAt(world.last())
             select(hit?.id)
+            if (hit != null) setTool(Tool.SELECT)
             return
         }
         val shape = Recognizer.recognize(world, _ui.value.freehand) ?: return
@@ -364,8 +390,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addShape(shape: Shape) {
-        structural { doc -> doc.mapCurrentPage { it.copy(shapes = it.shapes + shape) } }
-        _ui.update { it.copy(selection = setOf(shape.id)) }
+        val normalized = normalizeNewShape(shape)
+        structural { doc -> doc.mapCurrentPage { it.copy(shapes = it.shapes + normalized) } }
+        _ui.update { it.copy(selection = setOf(normalized.id)) }
+    }
+
+    /** Новые фигуры — целые координаты, по сетке (если привязка включена). */
+    private fun normalizeNewShape(s: Shape): Shape {
+        val st = _ui.value
+        val step = st.doc.gridSize.coerceAtLeast(1f)
+        fun q(v: Float): Float = round(if (st.snap) v.snapTo(step) else v)
+        return s.copy(
+            x = q(s.x),
+            y = q(s.y),
+            w = max(1f, q(s.w)),
+            h = max(1f, q(s.h))
+        )
     }
 
     fun addBlock(def: BlockDef) {
@@ -375,6 +415,64 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val shape = placeShape(def, center.x, center.y, page.w, page.h)
         addShape(shape)
         setTool(Tool.SELECT)
+    }
+
+    // ---------- группы ----------
+
+    private fun topGroupOf(groupId: String?, groups: List<GroupInfo>): String? {
+        var cur = groupId ?: return null
+        var guard = 0
+        while (guard++ < 64) {
+            val g = groups.firstOrNull { it.id == cur } ?: return cur
+            val parent = g.parent ?: return g.id
+            cur = parent
+        }
+        return cur
+    }
+
+    private fun groupDescendants(groupId: String, page: Page): Set<String> {
+        val out = LinkedHashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(groupId)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            if (!out.add(id)) continue
+            for (g in page.groups) {
+                if (g.parent == id) queue.add(g.id)
+            }
+        }
+        return out
+    }
+
+    private fun expandGroup(shape: Shape, page: Page): Set<String> {
+        val gid = shape.group ?: return setOf(shape.id)
+        val top = topGroupOf(gid, page.groups) ?: return setOf(shape.id)
+        val ids = groupDescendants(top, page)
+        return page.shapes
+            .filter { it.group != null && it.group in ids && !it.hidden }
+            .mapTo(LinkedHashSet()) { it.id }
+    }
+
+    fun groupShapeIds(groupId: String): Set<String> =
+        groupShapeIds(_ui.value.doc.page(), groupId)
+
+    private fun groupShapeIds(page: Page, groupId: String): Set<String> {
+        val ids = groupDescendants(groupId, page)
+        return page.shapes.filter { it.group != null && it.group in ids }.mapTo(HashSet()) { it.id }
+    }
+
+    private fun pruneGroups(page: Page): Page {
+        if (page.groups.isEmpty()) return page
+        val byId = page.groups.associateBy { it.id }
+        val keep = HashSet<String>()
+        for (gid in page.shapes.mapNotNull { it.group }) {
+            var cur: String? = gid
+            var guard = 0
+            while (cur != null && guard++ < 64 && keep.add(cur)) {
+                cur = byId[cur]?.parent
+            }
+        }
+        return page.copy(groups = page.groups.filter { it.id in keep })
     }
 
     // ---------- выделение ----------
@@ -390,7 +488,25 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(selection = emptySet()) }
             return
         }
-        _ui.update { it.copy(selection = expandGroup(shape, page.shapes)) }
+        _ui.update { it.copy(selection = expandGroup(shape, page)) }
+    }
+
+    fun selectGroup(groupId: String) {
+        val page = _ui.value.doc.page()
+        val ids = groupDescendants(groupId, page)
+        _ui.update {
+            it.copy(selection = page.shapes.filter { s -> s.group != null && s.group in ids }.mapTo(HashSet()) { s -> s.id })
+        }
+    }
+
+    fun toggleGroupSelection(groupId: String) {
+        val page = _ui.value.doc.page()
+        val ids = groupShapeIds(page, groupId)
+        _ui.update {
+            val next = it.selection.toMutableSet()
+            if (next.containsAll(ids)) next.removeAll(ids) else next.addAll(ids)
+            it.copy(selection = next)
+        }
     }
 
     fun setSelection(ids: Set<String>) {
@@ -400,7 +516,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSelection(id: String) {
         val page = _ui.value.doc.page()
         val shape = page.shapes.firstOrNull { it.id == id } ?: return
-        val ids = expandGroup(shape, page.shapes)
+        val ids = expandGroup(shape, page)
         _ui.update {
             val next = it.selection.toMutableSet()
             if (next.containsAll(ids)) next.removeAll(ids) else next.addAll(ids)
@@ -409,13 +525,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectAll() {
-        val ids = _ui.value.doc.page().shapes.filter { !it.hidden && !it.locked }.map { it.id }.toSet()
+        val ids = _ui.value.doc.page().shapes.filter { !it.hidden && !it.locked }.mapTo(HashSet()) { it.id }
         _ui.update { it.copy(selection = ids) }
-    }
-
-    private fun expandGroup(shape: Shape, all: List<Shape>): Set<String> {
-        val g = shape.group ?: return setOf(shape.id)
-        return all.filter { it.group == g && !it.hidden }.map { it.id }.toSet()
     }
 
     fun topmostAt(world: Offset): Shape? {
@@ -423,9 +534,58 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return page.shapes.lastOrNull { !it.hidden && !it.locked && it.hitTest(world.x, world.y, 8f) }
     }
 
+    // ---------- рамка выделения ----------
+
+    fun beginMarquee(screen: Offset) {
+        dragInfo = null
+        _ui.update {
+            it.copy(
+                selection = emptySet(),
+                marquee = Rect(screen.x, screen.y, screen.x, screen.y)
+            )
+        }
+    }
+
+    fun updateMarquee(screen: Offset) {
+        val m = _ui.value.marquee ?: return
+        _ui.update {
+            it.copy(
+                marquee = Rect(
+                    min(m.left, screen.x),
+                    min(m.top, screen.y),
+                    max(m.left, screen.x),
+                    max(m.top, screen.y)
+                )
+            )
+        }
+    }
+
+    fun endMarquee() {
+        val m = _ui.value.marquee ?: return
+        val a = toWorld(Offset(m.left, m.top))
+        val b = toWorld(Offset(m.right, m.bottom))
+        val l = min(a.x, b.x)
+        val t = min(a.y, b.y)
+        val r = max(a.x, b.x)
+        val bt = max(a.y, b.y)
+        val page = _ui.value.doc.page()
+        val selected = LinkedHashSet<String>()
+        for (s in page.shapes) {
+            if (s.hidden || s.locked) continue
+            val inside = s.x >= l - 0.5f && s.y >= t - 0.5f && s.right <= r + 0.5f && s.bottom <= bt + 0.5f
+            if (inside) selected.addAll(expandGroup(s, page))
+        }
+        _ui.update { it.copy(marquee = null, selection = selected) }
+    }
+
+    fun cancelMarquee() {
+        _ui.update { it.copy(marquee = null) }
+    }
+
     // ---------- перемещение / ресайз ----------
 
-    fun beginSelectDrag(screen: Offset) {
+    /** Возвращает true, если началась рамка выделения. */
+    fun beginSelectDrag(screen: Offset): Boolean {
         val st = _ui.value
         val world = toWorld(screen)
         val page = st.doc.page()
@@ -440,21 +600,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (handle != null) {
                 beginLive()
                 dragInfo = DragInfo(selected, selectedBounds, handle, world)
-                return
+                return false
             }
         }
         val hit = topmostAt(world)
         if (hit == null) {
-            select(null)
             dragInfo = null
-            return
+            _ui.update { it.copy(selection = emptySet(), marquee = Rect(screen.x, screen.y, screen.x, screen.y)) }
+            return true
         }
-        val ids = expandGroup(hit, page.shapes)
+        val ids = expandGroup(hit, page)
         if (ids != st.selection) _ui.update { it.copy(selection = ids) }
         val shapes = page.shapes.filter { it.id in ids }
-        val b = boundsOfShapes(shapes) ?: return
+        val b = boundsOfShapes(shapes) ?: return false
         beginLive()
         dragInfo = DragInfo(shapes, b, Handle.MOVE, world)
+        return false
     }
 
     fun dragSelectTo(screen: Offset) {
@@ -476,12 +637,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
         when (d.handle) {
             Handle.MOVE -> {
-                nx = o.left + dx
-                ny = o.top + dy
-                if (st.snap) {
-                    nx = snapMoveX(nx, o.width, page.w)
-                    ny = snapMoveY(ny, o.height, page.h)
-                }
+                nx = snapX(o.left + dx)
+                ny = snapY(o.top + dy)
             }
 
             Handle.TL -> {
@@ -530,6 +687,72 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             nh = 8f
         }
 
+        // Умные направляющие: края и центры других фигур + края и центр страницы.
+        var guideX: Float? = null
+        var guideY: Float? = null
+        if (d.handle == Handle.MOVE) {
+            val movingIds = d.shapes.mapTo(HashSet()) { it.id }
+            val others = page.shapes.filter { it.id !in movingIds && !it.hidden }
+            val threshold = 6f / st.scale.coerceAtLeast(0.01f)
+
+            var bestX = threshold
+            var bestCandX = 0f
+            var bestAnchorX = 0f
+            for (o2 in others) {
+                for (cand in floatArrayOf(o2.x, o2.centerX, o2.right)) {
+                    for (anchor in floatArrayOf(0f, nw / 2f, nw)) {
+                        val diff = abs(nx + anchor - cand)
+                        if (diff < bestX) {
+                            bestX = diff; bestCandX = cand; bestAnchorX = anchor
+                        }
+                    }
+                }
+            }
+            for (cand in floatArrayOf(0f, page.w / 2f, page.w)) {
+                for (anchor in floatArrayOf(0f, nw / 2f, nw)) {
+                    val diff = abs(nx + anchor - cand)
+                    if (diff < bestX) {
+                        bestX = diff; bestCandX = cand; bestAnchorX = anchor
+                    }
+                }
+            }
+            if (bestX < threshold) {
+                nx += bestCandX - (nx + bestAnchorX)
+                guideX = bestCandX
+            }
+
+            var bestY = threshold
+            var bestCandY = 0f
+            var bestAnchorY = 0f
+            for (o2 in others) {
+                for (cand in floatArrayOf(o2.y, o2.centerY, o2.bottom)) {
+                    for (anchor in floatArrayOf(0f, nh / 2f, nh)) {
+                        val diff = abs(ny + anchor - cand)
+                        if (diff < bestY) {
+                            bestY = diff; bestCandY = cand; bestAnchorY = anchor
+                        }
+                    }
+                }
+            }
+            for (cand in floatArrayOf(0f, page.h / 2f, page.h)) {
+                for (anchor in floatArrayOf(0f, nh / 2f, nh)) {
+                    val diff = abs(ny + anchor - cand)
+                    if (diff < bestY) {
+                        bestY = diff; bestCandY = cand; bestAnchorY = anchor
+                    }
+                }
+            }
+            if (bestY < threshold) {
+                ny += bestCandY - (ny + bestAnchorY)
+                guideY = bestCandY
+            }
+        }
+
+        val guides = ArrayList<Guide>(2)
+        guideX?.let { guides.add(Guide(true, it)) }
+        guideY?.let { guides.add(Guide(false, it)) }
+        if (guides != st.guides) _ui.update { it.copy(guides = guides) }
+
         val sx = if (o.width > 0.01f) nw / o.width else 1f
         val sy = if (o.height > 0.01f) nh / o.height else 1f
         val originals = d.shapes
@@ -555,31 +778,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun snapMoveX(v: Float, w: Float, pageW: Float): Float {
-        val step = _ui.value.doc.gridSize.coerceAtLeast(1f)
-        var r = v.snapTo(step)
-        if (abs(v) < 5f) r = 0f
-        if (abs(v + w - pageW) < 5f) r = pageW - w
-        if (abs(v + w / 2f - pageW / 2f) < 6f) r = pageW / 2f - w / 2f
-        return r
-    }
-
-    private fun snapMoveY(v: Float, h: Float, pageH: Float): Float {
-        val step = _ui.value.doc.gridSize.coerceAtLeast(1f)
-        var r = v.snapTo(step)
-        if (abs(v) < 5f) r = 0f
-        if (abs(v + h - pageH) < 5f) r = pageH - h
-        if (abs(v + h / 2f - pageH / 2f) < 6f) r = pageH / 2f - h / 2f
-        return r
-    }
-
     fun endSelectDrag() {
         dragInfo = null
+        _ui.update { it.copy(guides = emptyList()) }
         endLive()
     }
 
     fun cancelSelectDrag() {
         dragInfo = null
+        _ui.update { it.copy(guides = emptyList(), marquee = null) }
         endLive()
     }
 
@@ -647,7 +854,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() {
         val ids = _ui.value.selection
         if (ids.isEmpty()) return
-        structural { doc -> doc.mapCurrentPage { page -> page.copy(shapes = page.shapes.filterNot { it.id in ids }) } }
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                pruneGroups(page.copy(shapes = page.shapes.filterNot { it.id in ids }))
+            }
+        }
         _ui.update { it.copy(selection = emptySet()) }
     }
 
@@ -659,11 +870,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val originals = page.shapes.filter { it.id in ids }
         if (originals.isEmpty()) return
         val groupMap = HashMap<String, String>()
-        val copies = originals.map { shape ->
-            val newGroup = shape.group?.let { g -> groupMap.getOrPut(g) { newId() } }
-            shape.copy(id = newId(), x = shape.x + 12f, y = shape.y + 12f, group = newGroup)
+        for (s in originals) {
+            s.group?.let { groupMap.getOrPut(it) { newId() } }
         }
-        structural { doc -> doc.mapCurrentPage { it.copy(shapes = it.shapes + copies) } }
+        val newGroups = groupMap.map { (oldId, newId) ->
+            val src = page.groups.firstOrNull { it.id == oldId }
+            GroupInfo(
+                id = newId,
+                name = src?.name ?: "Группа",
+                parent = src?.parent?.takeIf { it in groupMap }?.let { groupMap[it] },
+                collapsed = src?.collapsed ?: false
+            )
+        }
+        val copies = originals.map { shape ->
+            shape.copy(
+                id = newId(),
+                x = shape.x + 12f,
+                y = shape.y + 12f,
+                group = shape.group?.let { groupMap[it] }
+            )
+        }
+        structural { doc ->
+            doc.mapCurrentPage { it.copy(shapes = it.shapes + copies, groups = it.groups + newGroups) }
+        }
         _ui.update { it.copy(selection = copies.mapTo(HashSet()) { it.id }) }
     }
 
@@ -728,6 +957,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Перемещение группы как единого блока по z-порядку. */
+    fun moveGroup(groupId: String, delta: Int) {
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                val ids = groupShapeIds(page, groupId)
+                if (ids.isEmpty()) return@mapCurrentPage page
+                val list = page.shapes.toMutableList()
+                val groupShapes = list.filter { it.id in ids }
+                val rest = list.filterNot { it.id in ids }
+                val anchor = list.indexOfFirst { it.id in ids }.coerceAtLeast(0)
+                val target = (anchor + delta).coerceIn(0, rest.size)
+                val newList = rest.toMutableList()
+                newList.addAll(target, groupShapes)
+                page.copy(shapes = newList)
+            }
+        }
+    }
+
     fun setHidden(id: String, hidden: Boolean) {
         structural { doc ->
             doc.mapCurrentPage { page ->
@@ -745,25 +992,96 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setGroupHidden(groupId: String, hidden: Boolean) {
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                val ids = groupShapeIds(page, groupId)
+                page.copy(shapes = page.shapes.map { if (it.id in ids) it.copy(hidden = hidden) else it })
+            }
+        }
+        if (hidden) _ui.update { it.copy(selection = emptySet()) }
+    }
+
+    fun setGroupLocked(groupId: String, locked: Boolean) {
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                val ids = groupShapeIds(page, groupId)
+                page.copy(shapes = page.shapes.map { if (it.id in ids) it.copy(locked = locked) else it })
+            }
+        }
+    }
+
     fun groupSelection() {
         val ids = _ui.value.selection
         if (ids.size < 2) return
-        val groupId = newId()
         structural { doc ->
             doc.mapCurrentPage { page ->
-                page.copy(shapes = page.shapes.map { if (it.id in ids) it.copy(group = groupId) else it })
+                val selected = page.shapes.filter { it.id in ids }
+                if (selected.size < 2) return@mapCurrentPage page
+                val selectedGroupIds = selected.mapNotNull { it.group }.distinct()
+                if (selectedGroupIds.size == 1 && selected.all { it.group == selectedGroupIds[0] }) {
+                    return@mapCurrentPage page
+                }
+                val group = GroupInfo(name = nextGroupName(page))
+                val byGroup = page.shapes.filter { it.group != null }.groupBy { it.group!! }
+                val fullySelected = byGroup.filter { (_, list) -> list.all { it.id in ids } }.keys
+                val shapes = page.shapes.map { s ->
+                    when {
+                        s.id !in ids -> s
+                        s.group != null && s.group in fullySelected -> s
+                        else -> s.copy(group = group.id)
+                    }
+                }
+                val groups = page.groups.map { g ->
+                    if (g.id in fullySelected) g.copy(parent = group.id) else g
+                } + group
+                page.copy(shapes = shapes, groups = groups)
             }
         }
     }
 
     fun ungroupSelection() {
-        val ids = _ui.value.selection
-        if (ids.isEmpty()) return
+        val st = _ui.value
+        val page = st.doc.page()
+        val gid = st.selection.asSequence()
+            .mapNotNull { id -> page.shapes.firstOrNull { it.id == id }?.group }
+            .firstOrNull { g -> page.groups.any { it.id == g } }
+            ?: return
         structural { doc ->
-            doc.mapCurrentPage { page ->
-                page.copy(shapes = page.shapes.map { if (it.id in ids) it.copy(group = null) else it })
+            doc.mapCurrentPage { p ->
+                val group = p.groups.firstOrNull { it.id == gid } ?: return@mapCurrentPage p
+                val parent = group.parent
+                val shapes = p.shapes.map { if (it.group == gid) it.copy(group = parent) else it }
+                val groups = p.groups
+                    .filterNot { it.id == gid }
+                    .map { g -> if (g.parent == gid) g.copy(parent = parent) else g }
+                p.copy(shapes = shapes, groups = groups)
             }
         }
+    }
+
+    fun setGroupCollapsed(groupId: String, collapsed: Boolean) {
+        mutateDoc { doc ->
+            doc.mapCurrentPage { page ->
+                page.copy(groups = page.groups.map { if (it.id == groupId) it.copy(collapsed = collapsed) else it })
+            }
+        }
+    }
+
+    fun renameGroup(groupId: String, name: String) {
+        if (name.isBlank()) return
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                page.copy(groups = page.groups.map { if (it.id == groupId) it.copy(name = name.trim()) else it })
+            }
+        }
+    }
+
+    private fun nextGroupName(page: Page): String {
+        var n = page.groups.size + 1
+        val names = page.groups.mapTo(HashSet()) { it.name }
+        while ("Группа $n" in names) n++
+        return "Группа $n"
     }
 
     fun alignSelection(mode: AlignMode) {
@@ -787,7 +1105,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearPage() {
-        structural { doc -> doc.mapCurrentPage { it.copy(shapes = emptyList()) } }
+        structural { doc -> doc.mapCurrentPage { it.copy(shapes = emptyList(), groups = emptyList()) } }
         select(null)
     }
 
@@ -801,10 +1119,68 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         select(null)
     }
 
+    fun duplicatePage(index: Int) {
+        val page = _ui.value.doc.pages.getOrNull(index) ?: return
+        val copy = clonePage(page, "${page.name} копия")
+        structural { doc ->
+            val pages = doc.pages.toMutableList()
+            val at = (index + 1).coerceIn(0, pages.size)
+            pages.add(at, copy)
+            doc.copy(pages = pages, currentPage = at)
+        }
+        select(null)
+    }
+
+    fun copyPage(index: Int) {
+        val page = _ui.value.doc.pages.getOrNull(index) ?: return
+        pageClipboard = clonePage(page, page.name)
+    }
+
+    fun hasPageClipboard(): Boolean = pageClipboard != null
+
+    fun pastePage() {
+        val clip = pageClipboard ?: return
+        val page = clonePage(clip, clip.name)
+        structural { doc ->
+            val pages = doc.pages.toMutableList()
+            val at = (doc.currentPage + 1).coerceIn(0, pages.size)
+            pages.add(at, page)
+            doc.copy(pages = pages, currentPage = at)
+        }
+        select(null)
+    }
+
+    private fun clonePage(page: Page, name: String): Page {
+        val shapeIds = HashMap<String, String>()
+        for (s in page.shapes) shapeIds[s.id] = newId()
+        val groupIds = HashMap<String, String>()
+        for (g in page.groups) groupIds[g.id] = newId()
+        val shapes = page.shapes.map { s ->
+            s.copy(
+                id = shapeIds[s.id] ?: newId(),
+                group = s.group?.let { groupIds[it] }
+            )
+        }
+        val groups = page.groups.map { g ->
+            g.copy(
+                id = groupIds[g.id] ?: newId(),
+                parent = g.parent?.let { groupIds[it] }
+            )
+        }
+        return Page(id = newId(), name = name, w = page.w, h = page.h, shapes = shapes, groups = groups)
+    }
+
     fun selectPage(index: Int) {
         if (index !in _ui.value.doc.pages.indices) return
         endLive()
-        _ui.update { it.copy(doc = it.doc.copy(currentPage = index), selection = emptySet()) }
+        _ui.update {
+            it.copy(
+                doc = it.doc.copy(currentPage = index),
+                selection = emptySet(),
+                marquee = null,
+                guides = emptyList()
+            )
+        }
         scheduleSave()
     }
 
@@ -847,6 +1223,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             liveBefore = null
             liveDirty = false
             dragInfo = null
+            pageClipboard = null
             val list = withContext(Dispatchers.IO) { store.list() }
             _ui.update {
                 it.copy(
@@ -854,7 +1231,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     doc = doc,
                     projects = list,
                     selection = emptySet(),
-                    tool = Tool.DRAW
+                    tool = Tool.DRAW,
+                    marquee = null,
+                    guides = emptyList()
                 )
             }
             refreshFlags()

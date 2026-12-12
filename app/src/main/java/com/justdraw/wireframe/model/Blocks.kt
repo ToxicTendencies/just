@@ -2,13 +2,23 @@ package com.justdraw.wireframe.model
 
 import kotlin.math.max
 
-data class BlockDef(val kind: ShapeKind, val label: String, val w: Float, val h: Float)
+data class BlockDef(
+    val kind: ShapeKind,
+    val label: String,
+    val w: Float,
+    val h: Float,
+    val fontSize: Float = 18f,
+    val text: String = ""
+)
 
 val BlockDefs = listOf(
     BlockDef(ShapeKind.RECT, "Прямоугольник", 180f, 120f),
     BlockDef(ShapeKind.ELLIPSE, "Эллипс", 140f, 140f),
     BlockDef(ShapeKind.LINE, "Линия", 200f, 1f),
-    BlockDef(ShapeKind.TEXT, "Текст", 160f, 26f),
+    BlockDef(ShapeKind.TEXT, "Заголовок", 260f, 38f, fontSize = 30f, text = "Заголовок"),
+    BlockDef(ShapeKind.TEXT, "Подзаголовок", 220f, 30f, fontSize = 22f, text = "Подзаголовок"),
+    BlockDef(ShapeKind.TEXT, "Текст", 160f, 26f, fontSize = 18f, text = "Текст"),
+    BlockDef(ShapeKind.TEXT, "Абзац", 280f, 84f, fontSize = 15f, text = "Текст абзаца"),
     BlockDef(ShapeKind.BUTTON, "Кнопка", 168f, 46f),
     BlockDef(ShapeKind.INPUT, "Поле ввода", 280f, 46f),
     BlockDef(ShapeKind.CHECKBOX, "Чекбокс", 170f, 26f),
@@ -105,7 +115,7 @@ fun makeShape(
             )
 
         ShapeKind.DIVIDER ->
-            Shape(kind = kind, x = x, y = y, w = w, h = max(h, 2f), fill = Palette.MidGray, stroke = null)
+            Shape(kind = kind, x = x, y = y, w = w, h = h, fill = Palette.MidGray, stroke = null)
     }
     return overrides(base)
 }
@@ -119,5 +129,10 @@ fun placeShape(def: BlockDef, centerX: Float, centerY: Float, pageW: Float, page
     val maxY = max(minY, pageH - h - 8f)
     val x = (centerX - w / 2f).coerceIn(minX, maxX)
     val y = (centerY - h / 2f).coerceIn(minY, maxY)
-    return makeShape(def.kind, x, y, w, h)
+    val shape = makeShape(def.kind, x, y, w, h)
+    return if (def.kind == ShapeKind.TEXT) {
+        shape.copy(fontSize = def.fontSize, text = def.text.ifBlank { "Текст" })
+    } else {
+        shape
+    }
 }

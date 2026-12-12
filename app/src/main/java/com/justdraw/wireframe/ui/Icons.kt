@@ -72,3 +72,18 @@ val GroupIcon: ImageVector = vec(
     "Group",
     "M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z"
 )
+
+val FullscreenIcon: ImageVector = vec(
+    "Fullscreen",
+    "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"
+)
+
+val FullscreenExitIcon: ImageVector = vec(
+    "FullscreenExit",
+    "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"
+)
+
+val ScreensIcon: ImageVector = vec(
+    "Screens",
+    "M3 4h13v9H3V4zm2 2v5h9V6H5zm-1 8h15V7h2v9H4v-2z"
+)

@@ -109,12 +109,21 @@ data class Shape(
 }
 
 @Serializable
+data class GroupInfo(
+    val id: String = newId(),
+    val name: String = "Группа",
+    val parent: String? = null,
+    val collapsed: Boolean = false
+)
+
+@Serializable
 data class Page(
     val id: String = newId(),
     val name: String = "Экран",
     val w: Float = 390f,
     val h: Float = 844f,
-    val shapes: List<Shape> = emptyList()
+    val shapes: List<Shape> = emptyList(),
+    val groups: List<GroupInfo> = emptyList()
 )
 
 @Serializable

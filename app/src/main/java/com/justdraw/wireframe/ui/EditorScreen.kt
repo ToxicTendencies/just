@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -63,7 +62,9 @@ import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
 import com.justdraw.wireframe.model.Tool
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -84,6 +85,8 @@ fun EditorScreen(vm: EditorViewModel) {
     var showProps by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showOverview by remember { mutableStateOf(false) }
+    var zen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var renameProjectDialog by remember { mutableStateOf(false) }
     var renamePageIndex by remember { mutableStateOf<Int?>(null) }
@@ -93,15 +96,19 @@ fun EditorScreen(vm: EditorViewModel) {
     var clearDialog by remember { mutableStateOf(false) }
     var aboutDialog by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = zen) { zen = false }
+
+    fun safeName(name: String): String =
+        name.replace(Regex("[^A-Za-zА-Яа-я0-9_-]+"), "_").trim('_').ifBlank { "screen" }
+
     fun export(share: Boolean) {
         menuOpen = false
         val page = ui.doc.page()
+        val pageColor = ui.doc.pageColor
         scope.launch {
             try {
-                val bitmap = renderPageBitmap(page, measurer, pageColor = ui.doc.pageColor)
-                val safeName = page.name.replace(Regex("[^A-Za-zА-Яа-я0-9_-]+"), "_")
-                    .trim('_').ifBlank { "screen" }
-                val fileName = "JustDraw_$safeName.png"
+                val bitmap = renderPageBitmap(page, measurer, pageColor = pageColor)
+                val fileName = "JustDraw_${safeName(page.name)}.png"
                 if (share) {
                     val file = exportToCache(context, bitmap, fileName)
                     shareFile(context, file)
@@ -113,6 +120,46 @@ fun EditorScreen(vm: EditorViewModel) {
                 snackbar.showSnackbar("Ошибка экспорта: ${t.message ?: "неизвестная"}")
             }
         }
+    }
+
+    fun exportAll(share: Boolean) {
+        menuOpen = false
+        val pages = ui.doc.pages
+        val pageColor = ui.doc.pageColor
+        scope.launch {
+            try {
+                val files = withContext(Dispatchers.Default) {
+                    pages.mapIndexed { i, p ->
+                        val bitmap = renderPageBitmap(p, measurer, pageColor = pageColor)
+                        val name = "JustDraw_${i + 1}_${safeName(p.name)}.png"
+                        bitmap to name
+                    }
+                }
+                if (share) {
+                    val out = withContext(Dispatchers.IO) {
+                        files.map { (bmp, name) -> exportToCache(context, bmp, name) }
+                    }
+                    shareFiles(context, out)
+                } else {
+                    val ok = withContext(Dispatchers.IO) {
+                        files.count { (bmp, name) -> saveToGallery(context, bmp, name) }
+                    }
+                    snackbar.showSnackbar("Сохранено экранов: $ok из ${pages.size}")
+                }
+            } catch (t: Throwable) {
+                snackbar.showSnackbar("Ошибка экспорта: ${t.message ?: "неизвестная"}")
+            }
+        }
+    }
+
+    if (showOverview) {
+        PagesOverview(
+            vm = vm,
+            ui = ui,
+            measurer = measurer,
+            onClose = { showOverview = false }
+        )
+        return
     }
 
     ModalNavigationDrawer(
@@ -130,170 +177,200 @@ fun EditorScreen(vm: EditorViewModel) {
             )
         }
     ) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            vm.refreshProjects()
-                            scope.launch { drawerState.open() }
-                        }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Проекты")
-                        }
-                    },
-                    title = {
-                        Column(
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { renameProjectDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                ui.doc.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                ui.doc.page().name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = { vm.undo() }, enabled = ui.canUndo) {
-                            Icon(UndoIcon, contentDescription = "Отменить")
-                        }
-                        IconButton(onClick = { vm.redo() }, enabled = ui.canRedo) {
-                            Icon(RedoIcon, contentDescription = "Повторить")
-                        }
-                        IconButton(onClick = { export(true) }) {
-                            Icon(Icons.Default.Share, contentDescription = "Поделиться PNG")
-                        }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Ещё")
-                            }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                MenuItem("Вписать в экран") {
-                                    menuOpen = false
-                                    vm.resetView()
-                                }
-                                MenuItem("Холст и сетка…") {
-                                    menuOpen = false
-                                    showSettings = true
-                                }
-                                MenuItem("Слои…") {
-                                    menuOpen = false
-                                    showLayers = true
-                                }
-                                MenuItem("Выделить всё") {
-                                    menuOpen = false
-                                    vm.selectAll()
-                                }
-                                MenuItem("Поделиться PNG") { export(true) }
-                                MenuItem("Сохранить в галерею") { export(false) }
-                                MenuItem("Очистить экран") {
-                                    menuOpen = false
-                                    clearDialog = true
-                                }
-                                HorizontalDivider()
-                                MenuCheckItem("Сетка", ui.grid) {
-                                    vm.setGrid(!ui.grid)
-                                    menuOpen = false
-                                }
-                                MenuCheckItem("Привязка к сетке", ui.snap) {
-                                    vm.setSnap(!ui.snap)
-                                    menuOpen = false
-                                }
-                                MenuCheckItem("Рисовать от руки", ui.freehand) {
-                                    vm.setFreehand(!ui.freehand)
-                                    menuOpen = false
-                                }
-                                HorizontalDivider()
-                                MenuItem("Переименовать проект") {
-                                    menuOpen = false
-                                    renameProjectDialog = true
-                                }
-                                MenuItem("Удалить проект") {
-                                    menuOpen = false
-                                    deleteProjectDialog = true
-                                }
-                                MenuItem("О приложении") {
-                                    menuOpen = false
-                                    aboutDialog = true
-                                }
-                            }
-                        }
-                    }
-                )
-            },
-            bottomBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 10.dp
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        if (ui.selection.isNotEmpty()) {
-                            QuickActions(
-                                canGroup = ui.selection.size > 1 && ui.selectedGroup == null,
-                                canUngroup = ui.selectedGroup != null,
-                                onProps = {
-                                    showProps = true
-                                    showBlocks = false
-                                },
-                                onDuplicate = { vm.duplicateSelected() },
-                                onForward = { vm.bringForward() },
-                                onBackward = { vm.sendBackward() },
-                                onGroup = { vm.groupSelection() },
-                                onUngroup = { vm.ungroupSelection() },
-                                onDelete = { vm.deleteSelected() }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            ToolButton(PencilIcon, "Рисовать", ui.tool == Tool.DRAW) {
-                                vm.setTool(Tool.DRAW)
-                            }
-                            ToolButton(CursorIcon, "Выбор", ui.tool == Tool.SELECT) {
-                                vm.setTool(Tool.SELECT)
-                            }
-                            ToolButton(BlocksIcon, "Блоки", false) {
-                                showBlocks = true
-                                showProps = false
-                                showLayers = false
-                                showSettings = false
-                            }
-                            ToolButton(LayersIcon, "Слои", false) {
-                                showLayers = true
-                                showBlocks = false
-                                showProps = false
-                                showSettings = false
-                            }
-                        }
-                    }
-                }
+        if (!ui.loaded) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
             }
-        ) { padding ->
-            if (!ui.loaded) {
-                Box(
-                    Modifier.fillMaxSize().padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
+        } else if (zen) {
+            Box(Modifier.fillMaxSize()) {
+                EditorCanvas(vm, ui, measurer, Modifier.fillMaxSize())
+                ZenBar(
+                    tool = ui.tool,
+                    onDraw = { vm.setTool(Tool.DRAW) },
+                    onSelect = { vm.setTool(Tool.SELECT) },
+                    onBlocks = {
+                        showBlocks = true
+                        showProps = false
+                        showLayers = false
+                    },
+                    onLayers = {
+                        showLayers = true
+                        showBlocks = false
+                        showProps = false
+                    },
+                    onExit = { zen = false; vm.fitToScreen() }
+                )
+            }
+        } else {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbar) },
+                topBar = {
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = {
+                                vm.refreshProjects()
+                                scope.launch { drawerState.open() }
+                            }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Проекты")
+                            }
+                        },
+                        title = {
+                            Column(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { renameProjectDialog = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    ui.doc.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    ui.doc.page().name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { vm.undo() }, enabled = ui.canUndo) {
+                                Icon(UndoIcon, contentDescription = "Отменить")
+                            }
+                            IconButton(onClick = { vm.redo() }, enabled = ui.canRedo) {
+                                Icon(RedoIcon, contentDescription = "Повторить")
+                            }
+                            IconButton(onClick = { zen = true; vm.fitToScreen() }) {
+                                Icon(FullscreenIcon, contentDescription = "Полный экран")
+                            }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Ещё")
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    MenuItem("Все экраны…") {
+                                        menuOpen = false
+                                        showOverview = true
+                                    }
+                                    MenuItem("Полный экран") {
+                                        menuOpen = false
+                                        zen = true
+                                        vm.fitToScreen()
+                                    }
+                                    MenuItem("Вписать в экран") {
+                                        menuOpen = false
+                                        vm.resetView()
+                                    }
+                                    MenuItem("Холст и сетка…") {
+                                        menuOpen = false
+                                        showSettings = true
+                                    }
+                                    MenuItem("Слои…") {
+                                        menuOpen = false
+                                        showLayers = true
+                                    }
+                                    MenuItem("Выделить всё") {
+                                        menuOpen = false
+                                        vm.selectAll()
+                                    }
+                                    HorizontalDivider()
+                                    MenuItem("Поделиться PNG") { export(true) }
+                                    MenuItem("Сохранить в галерею") { export(false) }
+                                    MenuItem("Поделиться всеми экранами") { exportAll(true) }
+                                    MenuItem("Сохранить все экраны") { exportAll(false) }
+                                    MenuItem("Очистить экран") {
+                                        menuOpen = false
+                                        clearDialog = true
+                                    }
+                                    HorizontalDivider()
+                                    MenuCheckItem("Сетка", ui.grid) {
+                                        vm.setGrid(!ui.grid)
+                                        menuOpen = false
+                                    }
+                                    MenuCheckItem("Привязка к сетке", ui.snap) {
+                                        vm.setSnap(!ui.snap)
+                                        menuOpen = false
+                                    }
+                                    MenuCheckItem("Рисовать от руки", ui.freehand) {
+                                        vm.setFreehand(!ui.freehand)
+                                        menuOpen = false
+                                    }
+                                    HorizontalDivider()
+                                    MenuItem("Переименовать проект") {
+                                        menuOpen = false
+                                        renameProjectDialog = true
+                                    }
+                                    MenuItem("Удалить проект") {
+                                        menuOpen = false
+                                        deleteProjectDialog = true
+                                    }
+                                    MenuItem("О приложении") {
+                                        menuOpen = false
+                                        aboutDialog = true
+                                    }
+                                }
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 10.dp
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (ui.selection.isNotEmpty()) {
+                                QuickActions(
+                                    canGroup = ui.canGroupSelection(),
+                                    canUngroup = ui.selectedGroup != null,
+                                    onProps = {
+                                        showProps = true
+                                        showBlocks = false
+                                    },
+                                    onDuplicate = { vm.duplicateSelected() },
+                                    onForward = { vm.bringForward() },
+                                    onBackward = { vm.sendBackward() },
+                                    onGroup = { vm.groupSelection() },
+                                    onUngroup = { vm.ungroupSelection() },
+                                    onDelete = { vm.deleteSelected() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                ToolButton(PencilIcon, "Рисовать", ui.tool == Tool.DRAW) {
+                                    vm.setTool(Tool.DRAW)
+                                }
+                                ToolButton(CursorIcon, "Выбор", ui.tool == Tool.SELECT) {
+                                    vm.setTool(Tool.SELECT)
+                                }
+                                ToolButton(BlocksIcon, "Блоки", false) {
+                                    showBlocks = true
+                                    showProps = false
+                                    showLayers = false
+                                    showSettings = false
+                                }
+                                ToolButton(LayersIcon, "Слои", false) {
+                                    showLayers = true
+                                    showBlocks = false
+                                    showProps = false
+                                    showSettings = false
+                                }
+                            }
+                        }
+                    }
                 }
-            } else {
+            ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     PagesRow(
                         ui = ui,
                         onSelect = { vm.selectPage(it) },
                         onAdd = { vm.addPage() },
+                        onAll = { showOverview = true },
                         onLongPress = { pageMenuIndex = it }
                     )
                     EditorCanvas(vm, ui, measurer, Modifier.weight(1f))
@@ -365,8 +442,27 @@ fun EditorScreen(vm: EditorViewModel) {
                     Column {
                         TextButton(onClick = {
                             pageMenuIndex = null
+                            vm.selectPage(index)
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Открыть") }
+                        TextButton(onClick = {
+                            pageMenuIndex = null
                             renamePageIndex = index
                         }, modifier = Modifier.fillMaxWidth()) { Text("Переименовать") }
+                        TextButton(onClick = {
+                            pageMenuIndex = null
+                            vm.duplicatePage(index)
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Дублировать") }
+                        TextButton(onClick = {
+                            pageMenuIndex = null
+                            vm.copyPage(index)
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Копировать") }
+                        TextButton(onClick = {
+                            pageMenuIndex = null
+                            vm.selectPage(index)
+                            vm.pastePage()
+                        }, modifier = Modifier.fillMaxWidth(), enabled = vm.hasPageClipboard()) {
+                            Text("Вставить после")
+                        }
                         if (ui.doc.pages.size > 1) {
                             TextButton(onClick = {
                                 pageMenuIndex = null
@@ -375,10 +471,6 @@ fun EditorScreen(vm: EditorViewModel) {
                                 Text("Удалить экран", color = MaterialTheme.colorScheme.error)
                             }
                         }
-                        TextButton(onClick = {
-                            pageMenuIndex = null
-                            vm.selectPage(index)
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Открыть") }
                     }
                 },
                 confirmButton = {
@@ -433,15 +525,63 @@ fun EditorScreen(vm: EditorViewModel) {
                 Text(
                     "Быстрые вайрфреймы на телефоне.\n\n" +
                         "Рисуйте пальцем: линии, прямоугольники, круги и многоугольники распознаются на лету. " +
+                        "Тап по фигуре сразу включает «Выбор». Двойной тап и протяжка по пустому месту — рамка выделения. " +
                         "Двумя пальцами — масштаб и сдвиг холста. " +
-                        "Переключитесь в «Выбор», чтобы двигать фигуры, менять размер и свойства. " +
-                        "Библиотека блоков добавляет готовые элементы интерфейса. " +
+                        "При перетаскивании появляются красные направляющие по другим объектам. " +
+                        "Слои и группы вложены друг в друга, как в Figma. " +
+                        "«Все экраны» — обзор, копирование и вставка экранов. " +
                         "Всё сохраняется на устройстве автоматически."
                 )
             },
             confirmButton = {
                 TextButton(onClick = { aboutDialog = false }) { Text("Понятно") }
             }
+        )
+    }
+}
+
+@Composable
+private fun ZenBar(
+    tool: Tool,
+    onDraw: () -> Unit,
+    onSelect: () -> Unit,
+    onBlocks: () -> Unit,
+    onLayers: () -> Unit,
+    onExit: () -> Unit
+) {
+    Box(Modifier.fillMaxSize().padding(top = 10.dp), contentAlignment = Alignment.TopCenter) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ZenIcon(PencilIcon, "Рисовать", tool == Tool.DRAW, onDraw)
+                ZenIcon(CursorIcon, "Выбор", tool == Tool.SELECT, onSelect)
+                ZenIcon(BlocksIcon, "Блоки", false, onBlocks)
+                ZenIcon(LayersIcon, "Слои", false, onLayers)
+                ZenIcon(FullscreenExitIcon, "Выйти из полного экрана", false, onExit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZenIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
         )
     }
 }
@@ -494,6 +634,7 @@ private fun PagesRow(
     ui: EditorUi,
     onSelect: (Int) -> Unit,
     onAdd: () -> Unit,
+    onAll: () -> Unit,
     onLongPress: (Int) -> Unit
 ) {
     Row(
@@ -534,6 +675,19 @@ private fun PagesRow(
             Icon(
                 Icons.Default.Add,
                 contentDescription = "Добавить экран",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(7.dp).size(16.dp)
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 1.dp,
+            modifier = Modifier.clickable(onClick = onAll)
+        ) {
+            Icon(
+                ScreensIcon,
+                contentDescription = "Все экраны",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(7.dp).size(16.dp)
             )

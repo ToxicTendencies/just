@@ -92,3 +92,21 @@ fun shareFile(context: Context, file: File) {
     }
     context.startActivity(Intent.createChooser(intent, "Поделиться PNG"))
 }
+
+fun shareFiles(context: Context, files: List<File>) {
+    if (files.isEmpty()) return
+    if (files.size == 1) {
+        shareFile(context, files.first())
+        return
+    }
+    val uris = ArrayList<Uri>(files.size)
+    for (f in files) {
+        uris.add(FileProvider.getUriForFile(context, "${context.packageName}.files", f))
+    }
+    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "image/png"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "Поделиться PNG"))
+}

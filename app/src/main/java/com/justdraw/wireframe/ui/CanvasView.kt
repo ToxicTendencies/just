@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -39,6 +40,8 @@ import com.justdraw.wireframe.model.boundsOfShapes
 @Composable
 fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modifier: Modifier = Modifier) {
     var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     val accent = Color(Palette.Accent)
 
     Box(modifier.fillMaxSize().background(Color(0xFFE9EAEE))) {
@@ -54,13 +57,24 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                         val pts = ArrayList<Offset>()
                         pts.add(down.position)
                         var multi = false
+                        var marquee = false
                         var lastCentroid = down.position
                         var lastSpread = 0f
 
                         if (tool == Tool.SELECT) {
-                            vm.beginSelectDrag(down.position)
+                            marquee = vm.beginSelectDrag(down.position)
                         } else {
-                            preview = pts.toList()
+                            val now = System.currentTimeMillis()
+                            val doubleTap = now - lastTapAt < 350L &&
+                                (down.position - lastTapPos).getDistance() < 60f
+                            lastTapAt = now
+                            lastTapPos = down.position
+                            if (doubleTap) {
+                                vm.beginMarquee(down.position)
+                                marquee = true
+                            } else {
+                                preview = pts.toList()
+                            }
                         }
 
                         while (true) {
@@ -71,7 +85,10 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                             if (pressed.size > 1) {
                                 if (!multi) {
                                     multi = true
-                                    if (tool == Tool.DRAW) {
+                                    if (marquee) {
+                                        vm.cancelMarquee()
+                                        marquee = false
+                                    } else if (tool == Tool.DRAW) {
                                         pts.clear()
                                         preview = emptyList()
                                     } else {
@@ -98,7 +115,9 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                                 pressed.forEach { it.consume() }
                             } else if (!multi) {
                                 val change = pressed.first()
-                                if (tool == Tool.DRAW) {
+                                if (marquee) {
+                                    vm.updateMarquee(change.position)
+                                } else if (tool == Tool.DRAW) {
                                     pts.add(change.position)
                                     preview = pts.toList()
                                 } else {
@@ -108,7 +127,10 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                             }
                         }
 
-                        if (tool == Tool.DRAW) {
+                        if (marquee) {
+                            preview = emptyList()
+                            if (!multi) vm.endMarquee()
+                        } else if (tool == Tool.DRAW) {
                             preview = emptyList()
                             if (!multi) vm.finishStroke(pts.toList())
                         } else {
@@ -200,6 +222,44 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                             )
                         }
                     }
+                }
+            }
+
+            ui.marquee?.let { m ->
+                drawRect(
+                    color = accent.copy(alpha = 0.10f),
+                    topLeft = m.topLeft,
+                    size = m.size
+                )
+                drawRect(
+                    color = accent,
+                    topLeft = m.topLeft,
+                    size = m.size,
+                    style = Stroke(
+                        width = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                )
+            }
+
+            val guideColor = Color(0xFFF24E1E)
+            for (g in ui.guides) {
+                if (g.vertical) {
+                    val x = offset.x + g.pos * scale
+                    drawLine(
+                        guideColor,
+                        Offset(x, offset.y - 12f),
+                        Offset(x, offset.y + screenH + 12f),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                } else {
+                    val y = offset.y + g.pos * scale
+                    drawLine(
+                        guideColor,
+                        Offset(offset.x - 12f, y),
+                        Offset(offset.x + screenW + 12f, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
                 }
             }
         }

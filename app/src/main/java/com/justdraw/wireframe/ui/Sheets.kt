@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +63,8 @@ import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
 import com.justdraw.wireframe.model.BlockDef
 import com.justdraw.wireframe.model.BlockDefs
+import com.justdraw.wireframe.model.GroupInfo
+import com.justdraw.wireframe.model.Page
 import com.justdraw.wireframe.model.Palette
 import com.justdraw.wireframe.model.Shape
 import com.justdraw.wireframe.model.ShapeKind
@@ -121,7 +125,10 @@ private fun BlockTile(def: BlockDef, measurer: androidx.compose.ui.text.TextMeas
         Canvas(Modifier.size(width = 72.dp, height = 44.dp)) {
             val previewH = max(def.h, 8f)
             val scale = min((size.width - 8f) / def.w, (size.height - 6f) / previewH)
-            val s = makeShape(def.kind, 0f, 0f, def.w, previewH)
+            var s = makeShape(def.kind, 0f, 0f, def.w, previewH)
+            if (def.kind == ShapeKind.TEXT) {
+                s = s.copy(fontSize = (def.fontSize * 0.5f).coerceAtLeast(6f), text = def.text.ifBlank { "Текст" })
+            }
             val tx = (size.width - def.w * scale) / 2f
             val ty = (size.height - previewH * scale) / 2f
             withTransform({
@@ -469,7 +476,82 @@ private fun ActionChip(text: String, destructive: Boolean = false, onClick: () -
 
 // ---------------- Слои ----------------
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class LayerItem(
+    val group: GroupInfo? = null,
+    val shape: Shape? = null,
+    val depth: Int = 0
+)
+
+private fun groupDescendantIds(page: Page, groupId: String): Set<String> {
+    val out = HashSet<String>()
+    val queue = ArrayDeque<String>()
+    queue.add(groupId)
+    while (queue.isNotEmpty()) {
+        val id = queue.removeFirst()
+        if (!out.add(id)) continue
+        page.groups.filter { it.parent == id }.forEach { queue.add(it.id) }
+    }
+    return out
+}
+
+private fun shapesOfGroup(page: Page, groupId: String): List<Shape> {
+    val ids = groupDescendantIds(page, groupId)
+    return page.shapes.filter { it.group != null && it.group in ids }
+}
+
+/** Можно ли сгруппировать текущее выделение (нельзя, если это уже ровно одна группа). */
+fun EditorUi.canGroupSelection(): Boolean {
+    if (selection.size < 2) return false
+    val page = doc.page()
+    for (g in page.groups) {
+        val ids = shapesOfGroup(page, g.id).mapTo(HashSet()) { it.id }
+        if (ids.isNotEmpty() && ids.size == selection.size && selection.containsAll(ids)) return false
+    }
+    return true
+}
+
+private fun buildLayerTree(page: Page): List<LayerItem> {
+    val groupsById = page.groups.associateBy { it.id }
+    fun subGroups(gid: String): List<GroupInfo> = page.groups.filter { it.parent == gid }
+    fun groupZ(gid: String): Int {
+        val ids = groupDescendantIds(page, gid)
+        return page.shapes.indexOfLast { it.group != null && it.group in ids }
+    }
+    fun shapeZ(s: Shape): Int = page.shapes.indexOf(s)
+
+    val result = ArrayList<LayerItem>()
+
+    fun emitGroup(g: GroupInfo, depth: Int) {
+        result.add(LayerItem(group = g, depth = depth))
+        if (g.collapsed) return
+        data class Child(val z: Int, val group: GroupInfo?, val shape: Shape?)
+        val children = ArrayList<Child>()
+        subGroups(g.id).forEach { children.add(Child(groupZ(it.id), it, null)) }
+        page.shapes.filter { it.group == g.id }.forEach { children.add(Child(shapeZ(it), null, it)) }
+        children.sortByDescending { it.z }
+        for (c in children) {
+            if (c.group != null) emitGroup(c.group, depth + 1)
+            else c.shape?.let { result.add(LayerItem(shape = it, depth = depth + 1)) }
+        }
+    }
+
+    data class Top(val z: Int, val group: GroupInfo?, val shape: Shape?)
+    val tops = ArrayList<Top>()
+    page.groups
+        .filter { it.parent == null || groupsById[it.parent] == null }
+        .forEach { tops.add(Top(groupZ(it.id), it, null)) }
+    page.shapes
+        .filter { it.group == null || groupsById[it.group] == null }
+        .forEach { tops.add(Top(shapeZ(it), null, it)) }
+    tops.sortByDescending { it.z }
+    for (t in tops) {
+        if (t.group != null) emitGroup(t.group, 0)
+        else t.shape?.let { result.add(LayerItem(shape = it, depth = 0)) }
+    }
+    return result
+}
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LayersSheet(
     vm: EditorViewModel,
@@ -478,60 +560,183 @@ fun LayersSheet(
 ) {
     val page = ui.doc.page()
     var multi by remember { mutableStateOf(false) }
+    var renameGroup by remember { mutableStateOf<GroupInfo?>(null) }
+    val tree = remember(page) { buildLayerTree(page) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 12.dp)
                 .padding(bottom = 16.dp)
         ) {
-            SheetHeader(
-                title = "Слои",
-                subtitle = "Верх списка — передний план",
-                onDone = onDismiss
-            )
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SmallChip("Выбрать всё", false) { vm.selectAll() }
-                SmallChip(if (multi) "Мультивыбор ✓" else "Мультивыбор", multi) { multi = !multi }
-                if (ui.selection.size > 1) {
-                    SmallChip("Группировать", false) { vm.groupSelection() }
-                }
-                if (ui.selectedGroup != null) {
-                    SmallChip("Разгруппировать", false) { vm.ungroupSelection() }
+            Column(Modifier.padding(horizontal = 4.dp)) {
+                SheetHeader(
+                    title = "Слои",
+                    subtitle = "Верх списка — передний план. Долгое нажатие на группу — переименовать",
+                    onDone = onDismiss
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SmallChip("Выбрать всё", false) { vm.selectAll() }
+                    SmallChip(if (multi) "Мультивыбор ✓" else "Мультивыбор", multi) { multi = !multi }
+                    if (ui.canGroupSelection()) {
+                        SmallChip("Группировать", false) { vm.groupSelection() }
+                    }
+                    if (ui.selectedGroup != null) {
+                        SmallChip("Разгруппировать", false) { vm.ungroupSelection() }
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            if (page.shapes.isEmpty()) {
+            if (page.shapes.isEmpty() && page.groups.isEmpty()) {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
                     Text("На этом экране пока нет фигур", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 LazyColumn(Modifier.heightIn(max = 430.dp)) {
-                    items(page.shapes.asReversed(), key = { it.id }) { shape ->
-                        LayerRow(
-                            shape = shape,
-                            selected = shape.id in ui.selection,
-                            canMoveUp = page.shapes.last().id != shape.id,
-                            canMoveDown = page.shapes.first().id != shape.id,
-                            onSelect = { if (multi) vm.toggleSelection(shape.id) else vm.select(shape.id) },
-                            onHidden = { vm.setHidden(shape.id, !shape.hidden) },
-                            onLocked = { vm.setLocked(shape.id, !shape.locked) },
-                            onUp = { vm.moveShape(shape.id, 1) },
-                            onDown = { vm.moveShape(shape.id, -1) }
-                        )
+                    items(tree, key = { it.group?.id ?: it.shape?.id ?: "row" }) { item ->
+                        val g = item.group
+                        if (g != null) {
+                            val members = shapesOfGroup(page, g.id)
+                            val hidden = members.isNotEmpty() && members.all { it.hidden }
+                            val locked = members.isNotEmpty() && members.all { it.locked }
+                            val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                            val hasChildren = page.groups.any { it.parent == g.id } || page.shapes.any { it.group == g.id }
+                            GroupRow(
+                                group = g,
+                                depth = item.depth,
+                                selected = selected,
+                                hidden = hidden,
+                                locked = locked,
+                                hasChildren = hasChildren,
+                                onToggle = {
+                                    if (multi) vm.toggleGroupSelection(g.id) else vm.selectGroup(g.id)
+                                },
+                                onExpand = { vm.setGroupCollapsed(g.id, !g.collapsed) },
+                                onRename = { renameGroup = g },
+                                onHidden = { vm.setGroupHidden(g.id, !hidden) },
+                                onLocked = { vm.setGroupLocked(g.id, !locked) },
+                                onUp = { vm.moveGroup(g.id, 1) },
+                                onDown = { vm.moveGroup(g.id, -1) }
+                            )
+                        } else {
+                            val shape = item.shape ?: return@items
+                            LayerRow(
+                                shape = shape,
+                                depth = item.depth,
+                                selected = shape.id in ui.selection,
+                                canMoveUp = page.shapes.lastOrNull()?.id != shape.id,
+                                canMoveDown = page.shapes.firstOrNull()?.id != shape.id,
+                                onSelect = { if (multi) vm.toggleSelection(shape.id) else vm.select(shape.id) },
+                                onHidden = { vm.setHidden(shape.id, !shape.hidden) },
+                                onLocked = { vm.setLocked(shape.id, !shape.locked) },
+                                onUp = { vm.moveShape(shape.id, 1) },
+                                onDown = { vm.moveShape(shape.id, -1) }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    renameGroup?.let { g ->
+        TextInputDialog(
+            title = "Имя группы",
+            label = "Группа",
+            initial = g.name,
+            onDismiss = { renameGroup = null },
+            onConfirm = { name ->
+                vm.renameGroup(g.id, name)
+                renameGroup = null
+            }
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun GroupRow(
+    group: GroupInfo,
+    depth: Int,
+    selected: Boolean,
+    hidden: Boolean,
+    locked: Boolean,
+    hasChildren: Boolean,
+    onToggle: () -> Unit,
+    onExpand: () -> Unit,
+    onRename: () -> Unit,
+    onHidden: () -> Unit,
+    onLocked: () -> Unit,
+    onUp: () -> Unit,
+    onDown: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .combinedClickable(onClick = onToggle, onLongClick = onRename)
+            .padding(start = (2 + depth * 14).dp, end = 0.dp, top = 1.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onExpand, enabled = hasChildren, modifier = Modifier.size(26.dp)) {
+            Icon(
+                imageVector = if (group.collapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (group.collapsed) "Развернуть" else "Свернуть",
+                tint = if (hasChildren) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Icon(
+            GroupIcon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            group.name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = if (hidden) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).padding(start = 5.dp, end = 2.dp)
+        )
+        LayerIcon(
+            icon = if (hidden) EyeOffIcon else EyeIcon,
+            description = if (hidden) "Показать группу" else "Скрыть группу",
+            tint = if (hidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onHidden
+        )
+        LayerIcon(
+            icon = if (locked) LockIcon else UnlockIcon,
+            description = if (locked) "Разблокировать группу" else "Заблокировать группу",
+            tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onLocked
+        )
+        LayerIcon(
+            icon = Icons.Default.KeyboardArrowUp,
+            description = "Группу выше",
+            onClick = onUp
+        )
+        LayerIcon(
+            icon = Icons.Default.KeyboardArrowDown,
+            description = "Группу ниже",
+            onClick = onDown
+        )
     }
 }
 
 @Composable
 private fun LayerRow(
     shape: Shape,
+    depth: Int,
     selected: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -547,17 +752,9 @@ private fun LayerRow(
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .clickable(onClick = onSelect)
-            .padding(start = 4.dp, end = 0.dp, top = 1.dp, bottom = 1.dp),
+            .padding(start = (18 + depth * 14).dp, end = 0.dp, top = 1.dp, bottom = 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (shape.group != null) {
-            Icon(
-                GroupIcon,
-                contentDescription = "Группа",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(13.dp)
-            )
-        }
         Text(
             layerLabel(shape),
             fontSize = 13.sp,
@@ -565,7 +762,7 @@ private fun LayerRow(
             overflow = TextOverflow.Ellipsis,
             color = if (shape.hidden) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
             else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f).padding(start = 6.dp, end = 2.dp)
+            modifier = Modifier.weight(1f).padding(start = 4.dp, end = 2.dp)
         )
         LayerIcon(
             icon = if (shape.hidden) EyeOffIcon else EyeIcon,
