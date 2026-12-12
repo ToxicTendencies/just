@@ -6,6 +6,18 @@
 
 Полностью офлайн, без аккаунтов и серверов. Всё хранится на устройстве.
 
+**[Скачать APK (v1.1)](https://github.com/ToxicTendencies/just/releases/latest)**
+
+## Скриншоты
+
+| Холст, сетка и колонки | Свойства группы |
+|---|---|
+| ![Холст, сетка, колонки](docs/screenshots/canvas-grid-columns.png) | ![Свойства группы](docs/screenshots/properties-multi.png) |
+
+| Слои | Библиотека блоков |
+|---|---|
+| ![Слои](docs/screenshots/layers.png) | ![Библиотека блоков](docs/screenshots/blocks.png) |
+
 ## Сборка и установка
 
 Нужны JDK 17 и Android SDK (compileSdk 35).
@@ -16,7 +28,7 @@
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Готовый APK: `app/build/outputs/apk/debug/app-debug.apk` (~9.6 МБ).
+Готовый APK: `app/build/outputs/apk/debug/app-debug.apk` (~9.5 МБ).
 
 ## Управление
 
