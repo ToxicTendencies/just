@@ -1,0 +1,225 @@
+package com.justdraw.wireframe.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.unit.dp
+import com.justdraw.wireframe.EditorUi
+import com.justdraw.wireframe.EditorViewModel
+import com.justdraw.wireframe.model.Palette
+import com.justdraw.wireframe.model.Tool
+import com.justdraw.wireframe.model.boundsOfShapes
+
+@Composable
+fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modifier: Modifier = Modifier) {
+    var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    val accent = Color(Palette.Accent)
+
+    Box(modifier.fillMaxSize().background(Color(0xFFE9EAEE))) {
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { vm.setCanvasSize(Size(it.width.toFloat(), it.height.toFloat())) }
+                .pointerInput(ui.tool) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val tool = ui.tool
+                        val pts = ArrayList<Offset>()
+                        pts.add(down.position)
+                        var multi = false
+                        var lastCentroid = down.position
+                        var lastSpread = 0f
+
+                        if (tool == Tool.SELECT) {
+                            vm.beginSelectDrag(down.position)
+                        } else {
+                            preview = pts.toList()
+                        }
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+
+                            if (pressed.size > 1) {
+                                if (!multi) {
+                                    multi = true
+                                    if (tool == Tool.DRAW) {
+                                        pts.clear()
+                                        preview = emptyList()
+                                    } else {
+                                        vm.cancelSelectDrag()
+                                    }
+                                    lastSpread = 0f
+                                }
+                                var cxv = 0f
+                                var cyv = 0f
+                                for (c in pressed) {
+                                    cxv += c.position.x
+                                    cyv += c.position.y
+                                }
+                                val centroid = Offset(cxv / pressed.size, cyv / pressed.size)
+                                var spread = 0f
+                                for (c in pressed) spread += (c.position - centroid).getDistance()
+                                spread /= pressed.size
+
+                                if (lastSpread > 0f && spread > 0f) {
+                                    vm.applyTransform(spread / lastSpread, centroid, centroid - lastCentroid)
+                                }
+                                lastCentroid = centroid
+                                lastSpread = spread
+                                pressed.forEach { it.consume() }
+                            } else if (!multi) {
+                                val change = pressed.first()
+                                if (tool == Tool.DRAW) {
+                                    pts.add(change.position)
+                                    preview = pts.toList()
+                                } else {
+                                    vm.dragSelectTo(change.position)
+                                }
+                                change.consume()
+                            }
+                        }
+
+                        if (tool == Tool.DRAW) {
+                            preview = emptyList()
+                            if (!multi) vm.finishStroke(pts.toList())
+                        } else {
+                            vm.endSelectDrag()
+                        }
+                    }
+                }
+        ) {
+            val scale = ui.scale
+            val offset = ui.offset
+            val page = ui.doc.page()
+            val screenW = page.w * scale
+            val screenH = page.h * scale
+
+            drawRoundRect(
+                color = Color(0x1A000000),
+                topLeft = offset + Offset(0f, 6f),
+                size = Size(screenW, screenH),
+                cornerRadius = CornerRadius(8f)
+            )
+            withTransform({
+                translate(offset.x, offset.y)
+                scale(scale, scale, Offset.Zero)
+            }) {
+                drawPageContent(
+                    page = page,
+                    measurer = measurer,
+                    grid = ui.grid,
+                    gridSize = ui.doc.gridSize,
+                    columns = ui.doc.columns,
+                    margin = ui.doc.margin,
+                    gutter = ui.doc.gutter,
+                    pageColor = ui.doc.pageColor
+                )
+            }
+            drawRect(
+                color = Color(0x1F000000),
+                topLeft = offset,
+                size = Size(screenW, screenH),
+                style = Stroke(width = 1f)
+            )
+
+            if (preview.size >= 2) {
+                val path = Path()
+                path.moveTo(preview[0].x, preview[0].y)
+                for (i in 1 until preview.size) path.lineTo(preview[i].x, preview[i].y)
+                drawPath(
+                    path = path,
+                    color = accent.copy(alpha = 0.85f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+
+            val selected = page.shapes.filter { it.id in ui.selection && !it.hidden }
+            if (selected.isNotEmpty()) {
+                if (selected.size > 1) {
+                    for (s in selected) {
+                        val r = screenRect(s, scale, offset)
+                        drawRect(
+                            color = accent.copy(alpha = 0.5f),
+                            topLeft = r.topLeft,
+                            size = r.size,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                }
+                val b = boundsOfShapes(selected)
+                if (b != null) {
+                    val r = screenRect(b, scale, offset)
+                    drawRect(
+                        color = accent,
+                        topLeft = r.topLeft,
+                        size = r.size,
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
+                    if (ui.tool == Tool.SELECT) {
+                        val hs = 9.dp.toPx()
+                        for ((_, p) in handlePoints(r)) {
+                            drawRect(
+                                color = Color.White,
+                                topLeft = p - Offset(hs / 2f, hs / 2f),
+                                size = Size(hs, hs)
+                            )
+                            drawRect(
+                                color = accent,
+                                topLeft = p - Offset(hs / 2f, hs / 2f),
+                                size = Size(hs, hs),
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ui.loaded && ui.doc.page().shapes.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                shadowElevation = 1.dp
+            ) {
+                Text(
+                    text = if (ui.tool == Tool.DRAW) "Рисуйте пальцем — фигуры распознаются" else "Выберите фигуру на холсте",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}

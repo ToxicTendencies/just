@@ -1,0 +1,815 @@
+package com.justdraw.wireframe.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.justdraw.wireframe.AlignMode
+import com.justdraw.wireframe.EditorUi
+import com.justdraw.wireframe.EditorViewModel
+import com.justdraw.wireframe.model.BlockDef
+import com.justdraw.wireframe.model.BlockDefs
+import com.justdraw.wireframe.model.Palette
+import com.justdraw.wireframe.model.Shape
+import com.justdraw.wireframe.model.ShapeKind
+import com.justdraw.wireframe.model.boundsOfShapes
+import com.justdraw.wireframe.model.makeShape
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BlocksSheet(
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    onPick: (BlockDef) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            Text("Библиотека блоков", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Нажмите на блок — он появится на холсте",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.heightIn(max = 430.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(BlockDefs) { def ->
+                    BlockTile(def, measurer) {
+                        onPick(def)
+                        onDismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockTile(def: BlockDef, measurer: androidx.compose.ui.text.TextMeasurer, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Canvas(Modifier.size(width = 72.dp, height = 44.dp)) {
+            val previewH = max(def.h, 8f)
+            val scale = min((size.width - 8f) / def.w, (size.height - 6f) / previewH)
+            val s = makeShape(def.kind, 0f, 0f, def.w, previewH)
+            val tx = (size.width - def.w * scale) / 2f
+            val ty = (size.height - previewH * scale) / 2f
+            withTransform({
+                translate(tx, ty)
+                scale(scale, scale, Offset.Zero)
+            }) {
+                drawShape(s, measurer)
+            }
+        }
+        Text(
+            def.label,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+private fun shapeName(kind: ShapeKind): String = when (kind) {
+    ShapeKind.RECT -> "Прямоугольник"
+    ShapeKind.ELLIPSE -> "Эллипс"
+    ShapeKind.LINE -> "Линия"
+    ShapeKind.POLYGON -> "Многоугольник"
+    ShapeKind.FREEHAND -> "Рисунок"
+    ShapeKind.TEXT -> "Текст"
+    ShapeKind.BUTTON -> "Кнопка"
+    ShapeKind.INPUT -> "Поле ввода"
+    ShapeKind.CHECKBOX -> "Чекбокс"
+    ShapeKind.TOGGLE -> "Переключатель"
+    ShapeKind.IMAGE -> "Изображение"
+    ShapeKind.AVATAR -> "Аватар"
+    ShapeKind.CARD -> "Карточка"
+    ShapeKind.LIST_ITEM -> "Элемент списка"
+    ShapeKind.NAVBAR -> "Навбар"
+    ShapeKind.DIVIDER -> "Разделитель"
+}
+
+private fun supportsFill(kind: ShapeKind): Boolean = when (kind) {
+    ShapeKind.LINE, ShapeKind.FREEHAND, ShapeKind.LIST_ITEM, ShapeKind.NAVBAR -> false
+    else -> true
+}
+
+private fun supportsStroke(kind: ShapeKind): Boolean = when (kind) {
+    ShapeKind.TEXT, ShapeKind.DIVIDER -> false
+    else -> true
+}
+
+private fun supportsText(kind: ShapeKind): Boolean = when (kind) {
+    ShapeKind.TEXT, ShapeKind.BUTTON, ShapeKind.INPUT, ShapeKind.CHECKBOX -> true
+    else -> false
+}
+
+private fun supportsCorner(kind: ShapeKind): Boolean = when (kind) {
+    ShapeKind.RECT, ShapeKind.BUTTON, ShapeKind.INPUT, ShapeKind.IMAGE, ShapeKind.CARD, ShapeKind.CHECKBOX, ShapeKind.POLYGON -> true
+    else -> false
+}
+
+private fun pluralShapes(n: Int): String {
+    val mod10 = n % 10
+    val mod100 = n % 100
+    return when {
+        mod10 == 1 && mod100 != 11 -> "фигура"
+        mod10 in 2..4 && mod100 !in 12..14 -> "фигуры"
+        else -> "фигур"
+    }
+}
+
+// ---------------- Свойства ----------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PropertiesSheet(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    onDismiss: () -> Unit
+) {
+    val shapes = ui.selectedShapes()
+    val selectionKey = shapes.joinToString(",") { it.id }
+    ModalBottomSheet(
+        onDismissRequest = {
+            vm.endLive()
+            onDismiss()
+        }
+    ) {
+        if (shapes.isEmpty()) {
+            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                Text("Фигура не выбрана")
+            }
+        } else {
+            key(selectionKey) {
+                PropertiesContent(vm, ui, shapes, onDone = {
+                    vm.endLive()
+                    onDismiss()
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun PropertiesContent(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    shapes: List<Shape>,
+    onDone: () -> Unit
+) {
+    val single = shapes.singleOrNull()
+    val bounds = boundsOfShapes(shapes) ?: return
+    var pickerFor by remember { mutableStateOf<String?>(null) }
+
+    val fillCommon = shapes.map { it.fill }.distinct().singleOrNull()
+    val strokeCommon = shapes.map { it.stroke }.distinct().singleOrNull()
+    val strokeWidthCommon = shapes.map { it.strokeWidth }.distinct().singleOrNull() ?: shapes.first().strokeWidth
+    val cornerCommon = shapes.map { it.corner }.distinct().singleOrNull() ?: 0f
+    val opacityCommon = shapes.map { it.opacity }.distinct().singleOrNull() ?: shapes.first().opacity
+
+    val anyFill = shapes.any { supportsFill(it.kind) }
+    val anyStroke = shapes.any { supportsStroke(it.kind) }
+    val anyCorner = shapes.any { supportsCorner(it.kind) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        SheetHeader(
+            title = if (single != null) shapeName(single.kind) else "${shapes.size} ${pluralShapes(shapes.size)}",
+            subtitle = when {
+                single?.group != null -> "В группе"
+                single == null -> "Общие свойства"
+                else -> null
+            },
+            onDone = onDone
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NumField(
+                label = "X",
+                value = bounds.left,
+                onChange = { v -> vm.setBoundsX(v) },
+                modifier = Modifier.weight(1f),
+                onFinish = { vm.endLive() }
+            )
+            NumField(
+                label = "Y",
+                value = bounds.top,
+                onChange = { v -> vm.setBoundsY(v) },
+                modifier = Modifier.weight(1f),
+                onFinish = { vm.endLive() }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NumField(
+                label = "Ширина",
+                value = bounds.width,
+                onChange = { v -> vm.setBoundsW(v) },
+                modifier = Modifier.weight(1f),
+                min = 1f,
+                onFinish = { vm.endLive() }
+            )
+            NumField(
+                label = "Высота",
+                value = bounds.height,
+                onChange = { v -> vm.setBoundsH(v) },
+                modifier = Modifier.weight(1f),
+                min = 1f,
+                onFinish = { vm.endLive() }
+            )
+        }
+
+        if (anyCorner) {
+            Spacer(Modifier.height(12.dp))
+            LabeledSlider(
+                label = "Скругление",
+                value = cornerCommon,
+                range = 0f..max(1f, min(bounds.width, bounds.height) / 2f),
+                onChange = { v -> vm.updateSelectionLive { it.copy(corner = v) } },
+                onFinished = { vm.endLive() }
+            )
+        }
+
+        if (anyFill) {
+            Spacer(Modifier.height(14.dp))
+            Text("Заливка", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            SwatchRow(
+                selected = fillCommon,
+                allowNone = true,
+                custom = ui.customColors,
+                onPick = { color -> vm.updateSelectionCommit { it.copy(fill = color) } },
+                onCustom = { pickerFor = "fill" }
+            )
+        }
+
+        if (anyStroke) {
+            Spacer(Modifier.height(14.dp))
+            Text("Обводка", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            SwatchRow(
+                selected = strokeCommon,
+                allowNone = true,
+                custom = ui.customColors,
+                onPick = { color -> vm.updateSelectionCommit { it.copy(stroke = color) } },
+                onCustom = { pickerFor = "stroke" }
+            )
+            Spacer(Modifier.height(8.dp))
+            LabeledSlider(
+                label = "Толщина",
+                value = strokeWidthCommon,
+                range = 0.5f..10f,
+                onChange = { v -> vm.updateSelectionLive { it.copy(strokeWidth = v) } },
+                onFinished = { vm.endLive() }
+            )
+        }
+
+        if (single != null && supportsText(single.kind)) {
+            Spacer(Modifier.height(10.dp))
+            var text by remember(single.id) { mutableStateOf(single.text) }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { v ->
+                    text = v
+                    vm.updateSelectionLive { it.copy(text = v) }
+                },
+                label = { Text("Текст") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            TextButton(onClick = { vm.endLive() }) { Text("Применить текст") }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        LabeledSlider(
+            label = "Прозрачность",
+            value = opacityCommon,
+            range = 0.1f..1f,
+            onChange = { v -> vm.updateSelectionLive { it.copy(opacity = v) } },
+            onFinished = { vm.endLive() }
+        )
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ActionChip("Копия") { vm.duplicateSelected() }
+            ActionChip("Выше") { vm.bringForward() }
+            ActionChip("Ниже") { vm.sendBackward() }
+            ActionChip("На передний") { vm.bringToFront() }
+            ActionChip("Назад") { vm.sendToBack() }
+            ActionChip("Удалить", destructive = true) {
+                vm.deleteSelected()
+                vm.endLive()
+                onDone()
+            }
+        }
+
+        if (shapes.size > 1 || shapes.any { it.group != null }) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (shapes.size > 1) {
+                    ActionChip("Группировать") { vm.groupSelection() }
+                }
+                if (shapes.any { it.group != null }) {
+                    ActionChip("Разгруппировать") { vm.ungroupSelection() }
+                }
+            }
+        }
+
+        if (shapes.size > 1) {
+            Spacer(Modifier.height(10.dp))
+            Text("Выравнивание", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SmallChip("Слева", false) { vm.alignSelection(AlignMode.LEFT) }
+                SmallChip("По центру", false) { vm.alignSelection(AlignMode.CENTER_H) }
+                SmallChip("Справа", false) { vm.alignSelection(AlignMode.RIGHT) }
+                SmallChip("Сверху", false) { vm.alignSelection(AlignMode.TOP) }
+                SmallChip("По середине", false) { vm.alignSelection(AlignMode.CENTER_V) }
+                SmallChip("Снизу", false) { vm.alignSelection(AlignMode.BOTTOM) }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+
+    pickerFor?.let { target ->
+        ColorPickerDialog(
+            initial = (if (target == "fill") fillCommon else strokeCommon) ?: Palette.Ink,
+            allowNone = true,
+            onDismiss = { pickerFor = null },
+            onPick = { color ->
+                if (color != null) vm.addCustomColor(color)
+                vm.updateSelectionCommit {
+                    if (target == "fill") it.copy(fill = color) else it.copy(stroke = color)
+                }
+                pickerFor = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+    onFinished: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.weight(1f))
+        Text(fmtNumber(value), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Slider(
+        value = value.coerceIn(range.start, range.endInclusive),
+        onValueChange = onChange,
+        valueRange = range,
+        onValueChangeFinished = onFinished
+    )
+}
+
+@Composable
+private fun ActionChip(text: String, destructive: Boolean = false, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Text(
+            text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+// ---------------- Слои ----------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LayersSheet(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    onDismiss: () -> Unit
+) {
+    val page = ui.doc.page()
+    var multi by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            SheetHeader(
+                title = "Слои",
+                subtitle = "Верх списка — передний план",
+                onDone = onDismiss
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SmallChip("Выбрать всё", false) { vm.selectAll() }
+                SmallChip(if (multi) "Мультивыбор ✓" else "Мультивыбор", multi) { multi = !multi }
+                if (ui.selection.size > 1) {
+                    SmallChip("Группировать", false) { vm.groupSelection() }
+                }
+                if (ui.selectedGroup != null) {
+                    SmallChip("Разгруппировать", false) { vm.ungroupSelection() }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (page.shapes.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                    Text("На этом экране пока нет фигур", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyColumn(Modifier.heightIn(max = 430.dp)) {
+                    items(page.shapes.asReversed(), key = { it.id }) { shape ->
+                        LayerRow(
+                            shape = shape,
+                            selected = shape.id in ui.selection,
+                            canMoveUp = page.shapes.last().id != shape.id,
+                            canMoveDown = page.shapes.first().id != shape.id,
+                            onSelect = { if (multi) vm.toggleSelection(shape.id) else vm.select(shape.id) },
+                            onHidden = { vm.setHidden(shape.id, !shape.hidden) },
+                            onLocked = { vm.setLocked(shape.id, !shape.locked) },
+                            onUp = { vm.moveShape(shape.id, 1) },
+                            onDown = { vm.moveShape(shape.id, -1) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayerRow(
+    shape: Shape,
+    selected: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onSelect: () -> Unit,
+    onHidden: () -> Unit,
+    onLocked: () -> Unit,
+    onUp: () -> Unit,
+    onDown: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .clickable(onClick = onSelect)
+            .padding(start = 4.dp, end = 0.dp, top = 1.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (shape.group != null) {
+            Icon(
+                GroupIcon,
+                contentDescription = "Группа",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Text(
+            layerLabel(shape),
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = if (shape.hidden) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).padding(start = 6.dp, end = 2.dp)
+        )
+        LayerIcon(
+            icon = if (shape.hidden) EyeOffIcon else EyeIcon,
+            description = if (shape.hidden) "Показать" else "Скрыть",
+            tint = if (shape.hidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onHidden
+        )
+        LayerIcon(
+            icon = if (shape.locked) LockIcon else UnlockIcon,
+            description = if (shape.locked) "Разблокировать" else "Заблокировать",
+            tint = if (shape.locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onLocked
+        )
+        LayerIcon(
+            icon = Icons.Default.KeyboardArrowUp,
+            description = "Выше",
+            enabled = canMoveUp,
+            onClick = onUp
+        )
+        LayerIcon(
+            icon = Icons.Default.KeyboardArrowDown,
+            description = "Ниже",
+            enabled = canMoveDown,
+            onClick = onDown
+        )
+    }
+}
+
+@Composable
+private fun LayerIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(34.dp)) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (enabled) tint else tint.copy(alpha = 0.3f),
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+private fun layerLabel(s: Shape): String {
+    val name = shapeName(s.kind)
+    val t = s.text.trim()
+    return if (t.isNotEmpty() && supportsText(s.kind)) "$name · $t" else name
+}
+
+// ---------------- Холст и сетка ----------------
+
+private data class PagePreset(val label: String, val w: Float, val h: Float)
+
+private val PagePresets = listOf(
+    PagePreset("iPhone 390×844", 390f, 844f),
+    PagePreset("Android 360×800", 360f, 800f),
+    PagePreset("Pixel 412×915", 412f, 915f),
+    PagePreset("Планшет 768×1024", 768f, 1024f),
+    PagePreset("Квадрат 600×600", 600f, 600f)
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CanvasSettingsSheet(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    onDismiss: () -> Unit
+) {
+    val page = ui.doc.page()
+    var widthText by remember(page.id) { mutableStateOf(fmtNumber(page.w)) }
+    var heightText by remember(page.id) { mutableStateOf(fmtNumber(page.h)) }
+    var picker by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            SheetHeader(
+                title = "Холст и сетка",
+                subtitle = "${fmtNumber(page.w)} × ${fmtNumber(page.h)}",
+                onDone = onDismiss
+            )
+
+            Text("Размер экрана", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (preset in PagePresets) {
+                    val active = abs(page.w - preset.w) < 0.5f && abs(page.h - preset.h) < 0.5f
+                    SmallChip(preset.label, active) {
+                        widthText = fmtNumber(preset.w)
+                        heightText = fmtNumber(preset.h)
+                        vm.setPageSize(preset.w, preset.h)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = { v ->
+                        widthText = v.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+                    },
+                    label = { Text("Ширина") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = { v ->
+                        heightText = v.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+                    },
+                    label = { Text("Высота") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            TextButton(
+                onClick = {
+                    val w = widthText.replace(',', '.').toFloatOrNull()
+                    val h = heightText.replace(',', '.').toFloatOrNull()
+                    if (w != null && h != null) vm.setPageSize(w, h)
+                },
+                enabled = widthText.replace(',', '.').toFloatOrNull() != null &&
+                    heightText.replace(',', '.').toFloatOrNull() != null
+            ) { Text("Применить размер") }
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Сетка", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Шаг ${fmtNumber(ui.doc.gridSize)} px",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = ui.grid, onCheckedChange = { vm.setGrid(it) })
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (step in listOf(4f, 8f, 10f, 16f, 24f, 32f)) {
+                    SmallChip("${step.toInt()}", abs(ui.doc.gridSize - step) < 0.1f) {
+                        vm.setGridStep(step)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Колонки", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (ui.doc.columns == 0) "Выключены" else "Сетка из ${ui.doc.columns} колонок",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val options = listOf(0 to "Выкл", 4 to "4", 6 to "6", 8 to "8", 12 to "12")
+                for ((count, label) in options) {
+                    SmallChip(label, ui.doc.columns == count) { vm.setColumns(count) }
+                }
+            }
+            if (ui.doc.columns > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumField(
+                        label = "Поля",
+                        value = ui.doc.margin,
+                        onChange = { vm.setMargin(it) },
+                        modifier = Modifier.weight(1f),
+                        min = 0f,
+                        max = 400f,
+                        onFinish = { vm.endLive() }
+                    )
+                    NumField(
+                        label = "Отступ",
+                        value = ui.doc.gutter,
+                        onChange = { vm.setGutter(it) },
+                        modifier = Modifier.weight(1f),
+                        min = 0f,
+                        max = 200f,
+                        onFinish = { vm.endLive() }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Привязка к сетке", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Фигуры выравниваются по шагу",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = ui.snap, onCheckedChange = { vm.setSnap(it) })
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text("Фон холста", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            SwatchRow(
+                selected = ui.doc.pageColor,
+                allowNone = false,
+                custom = ui.customColors,
+                onPick = { color -> color?.let { vm.setPageColor(it) } },
+                onCustom = { picker = true }
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+
+    if (picker) {
+        ColorPickerDialog(
+            initial = ui.doc.pageColor,
+            onDismiss = { picker = false },
+            onPick = { color ->
+                color?.let {
+                    vm.addCustomColor(it)
+                    vm.setPageColor(it)
+                }
+                picker = false
+            }
+        )
+    }
+}

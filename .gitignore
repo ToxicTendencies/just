@@ -1,0 +1,17 @@
+# Gradle / Android build artifacts
+.gradle/
+.kotlin/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Secrets — never commit
+token.txt
+*.keystore
+*.jks
