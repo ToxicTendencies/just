@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        ImageAssets.baseDir = File(filesDir, "images")
+        ImageAssets.init(contentResolver, File(filesDir, "images"))
         hideSystemBars()
         setContent {
             val ui by vm.ui.collectAsState()

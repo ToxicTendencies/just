@@ -1,6 +1,8 @@
 package com.justdraw.wireframe
 
 import android.app.Application
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -458,9 +460,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addImage(uri: Uri) {
+        persistImagePermission(uri)
         viewModelScope.launch {
-            val imported = withContext(Dispatchers.IO) { store.importImage(uri) } ?: return@launch
-            val (name, size) = imported
+            val size = withContext(Dispatchers.IO) { readImageSize(uri) } ?: return@launch
             val st = _ui.value
             val page = st.doc.page()
             val maxW = page.w * 0.72f
@@ -483,10 +485,56 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 stroke = null,
                 strokeWidth = 0f,
                 corner = 0f,
-                imagePath = name
+                imageUri = uri.toString()
             )
             addShape(shape)
             setTool(Tool.SELECT)
+        }
+    }
+
+    fun replaceImageShape(id: String, uri: Uri) {
+        persistImagePermission(uri)
+        updateShapesCommit(setOf(id)) {
+            it.copy(
+                imageUri = uri.toString(),
+                imagePath = null,
+                imageScale = 1f,
+                imageOffsetX = 0f,
+                imageOffsetY = 0f
+            )
+        }
+    }
+
+    fun setImageCrop(scale: Float, offsetX: Float, offsetY: Float) {
+        updateSelectionLive {
+            it.copy(
+                imageScale = scale.coerceIn(1f, 4f),
+                imageOffsetX = offsetX.coerceIn(-1f, 1f),
+                imageOffsetY = offsetY.coerceIn(-1f, 1f)
+            )
+        }
+    }
+
+    private fun persistImagePermission(uri: Uri) {
+        runCatching {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+    }
+
+    private fun readImageSize(uri: Uri): IntArray? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        }
+        return if (opts.outWidth > 0 && opts.outHeight > 0) {
+            intArrayOf(opts.outWidth, opts.outHeight)
+        } else {
+            null
         }
     }
 
@@ -1216,6 +1264,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         pageClipboard = clonePage(page, page.name)
     }
 
+    /** Копирует экран в буфер и убирает его из текущего проекта (перенос в другой проект). */
+    fun movePage(index: Int) {
+        val doc = _ui.value.doc
+        if (doc.pages.size <= 1) return
+        copyPage(index)
+        deletePage(index)
+    }
+
     fun hasPageClipboard(): Boolean = pageClipboard != null
 
     fun pastePage() {
@@ -1303,7 +1359,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             liveBefore = null
             liveDirty = false
             dragInfo = null
-            pageClipboard = null
             val list = withContext(Dispatchers.IO) { store.list() }
             _ui.update {
                 it.copy(
@@ -1330,7 +1385,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteProject(id: String) {
         viewModelScope.launch {
+            val removedDoc = withContext(Dispatchers.IO) { store.load(id) }
             withContext(Dispatchers.IO) { store.delete(id) }
+            cleanupLegacyImages(removedDoc)
             if (id == projectId) {
                 projectId = null
                 val list = withContext(Dispatchers.IO) { store.list() }
@@ -1338,6 +1395,27 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 refreshProjects()
             }
+        }
+    }
+
+    /** Удаляет старые скопированные картинки, если на них больше никто не ссылается. */
+    private suspend fun cleanupLegacyImages(removed: Document?) {
+        val refs = removed?.pages
+            ?.flatMap { it.shapes }
+            ?.mapNotNull { it.imagePath }
+            ?.toSet()
+            .orEmpty()
+        if (refs.isEmpty()) return
+        val remaining = withContext(Dispatchers.IO) {
+            store.list().mapNotNull { store.load(it.id) }
+        }
+        val used = remaining
+            .flatMap { it.pages }
+            .flatMap { it.shapes }
+            .mapNotNull { it.imagePath }
+            .toSet()
+        withContext(Dispatchers.IO) {
+            refs.filterNot { it in used }.forEach { store.deleteImage(it) }
         }
     }
 

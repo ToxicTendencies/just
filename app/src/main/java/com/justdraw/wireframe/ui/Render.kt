@@ -210,7 +210,7 @@ fun DrawScope.drawShape(s: Shape, m: TextMeasurer) {
         }
 
         ShapeKind.IMAGE -> {
-            val image = s.imagePath?.let { ImageAssets.load(it) }
+            val image = (s.imageUri ?: s.imagePath)?.let { ImageAssets.load(it) }
             if (image != null) {
                 val round = Path().apply {
                     addRoundRect(RoundRect(Rect(s.x, s.y, s.right, s.bottom), radius))
@@ -218,16 +218,19 @@ fun DrawScope.drawShape(s: Shape, m: TextMeasurer) {
                 clipPath(round) {
                     val iw = image.width.toFloat().coerceAtLeast(1f)
                     val ih = image.height.toFloat().coerceAtLeast(1f)
-                    val sc = max(w / iw, h / ih)
+                    val zoom = s.imageScale.coerceIn(1f, 4f)
+                    val sc = max(w / iw, h / ih) * zoom
                     val dw = (iw * sc).roundToInt().coerceAtLeast(1)
                     val dh = (ih * sc).roundToInt().coerceAtLeast(1)
+                    val offX = s.imageOffsetX * w
+                    val offY = s.imageOffsetY * h
                     drawImage(
                         image = image,
                         srcOffset = IntOffset.Zero,
                         srcSize = IntSize(image.width, image.height),
                         dstOffset = IntOffset(
-                            (s.x + (w - dw) / 2f).roundToInt(),
-                            (s.y + (h - dh) / 2f).roundToInt()
+                            (s.x + (w - dw) / 2f + offX).roundToInt(),
+                            (s.y + (h - dh) / 2f + offY).roundToInt()
                         ),
                         dstSize = IntSize(dw, dh)
                     )

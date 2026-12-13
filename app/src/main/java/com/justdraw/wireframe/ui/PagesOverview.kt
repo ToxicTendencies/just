@@ -139,6 +139,12 @@ fun PagesOverview(
                         }, modifier = Modifier.fillMaxWidth()) { Text("Копировать") }
                         TextButton(onClick = {
                             menuIndex = null
+                            vm.movePage(index)
+                        }, modifier = Modifier.fillMaxWidth(), enabled = ui.doc.pages.size > 1) {
+                            Text("Перенести в другой проект")
+                        }
+                        TextButton(onClick = {
+                            menuIndex = null
                             vm.copyPage(index)
                             vm.pastePage()
                         }, modifier = Modifier.fillMaxWidth()) { Text("Копировать и вставить") }

@@ -110,3 +110,67 @@ fun shareFiles(context: Context, files: List<File>) {
     }
     context.startActivity(Intent.createChooser(intent, "Поделиться PNG"))
 }
+
+/** Собирает PDF со всеми экранами (по одной странице на экран). */
+fun exportPdf(
+    context: Context,
+    pages: List<Page>,
+    measurer: TextMeasurer,
+    pageColor: Int
+): File {
+    val pdf = android.graphics.pdf.PdfDocument()
+    try {
+        pages.forEachIndexed { index, page ->
+            val bitmap = renderPageBitmap(page, measurer, scale = 2.5f, pageColor = pageColor)
+            val info = android.graphics.pdf.PdfDocument.PageInfo
+                .Builder(bitmap.width, bitmap.height, index + 1)
+                .create()
+            val pdfPage = pdf.startPage(info)
+            pdfPage.canvas.drawColor(android.graphics.Color.WHITE)
+            pdfPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+            pdf.finishPage(pdfPage)
+            bitmap.recycle()
+        }
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, "JustDraw.pdf")
+        file.outputStream().use { pdf.writeTo(it) }
+        return file
+    } finally {
+        pdf.close()
+    }
+}
+
+fun sharePdf(context: Context, file: File) {
+    val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "Поделиться PDF"))
+}
+
+suspend fun savePdfToDownloads(context: Context, file: File, displayName: String): Boolean =
+    withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < 29) return@withContext false
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/JustDraw")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return@withContext false
+        var ok = false
+        runCatching {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+                ok = true
+            }
+        }
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        ok
+    }

@@ -56,7 +56,11 @@ data class Shape(
     val hidden: Boolean = false,
     val locked: Boolean = false,
     val group: String? = null,
-    val imagePath: String? = null
+    val imagePath: String? = null,
+    val imageUri: String? = null,
+    val imageScale: Float = 1f,
+    val imageOffsetX: Float = 0f,
+    val imageOffsetY: Float = 0f
 ) {
     val right: Float get() = x + w
     val bottom: Float get() = y + h

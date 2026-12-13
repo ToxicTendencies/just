@@ -1,20 +1,15 @@
 package com.justdraw.wireframe.data
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import com.justdraw.wireframe.model.Document
 import com.justdraw.wireframe.model.GroupInfo
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
-import kotlin.math.max
 
 data class ProjectInfo(val id: String, val name: String, val updatedAt: Long)
 
 class ProjectStore(context: Context) {
-    private val appContext = context.applicationContext
     private val dir = File(context.filesDir, "projects").apply { mkdirs() }
     private val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
     private val json = Json {
@@ -72,32 +67,6 @@ class ProjectStore(context: Context) {
     }
 
     fun newId(): String = UUID.randomUUID().toString()
-
-    /** Копирует выбранное изображение в filesDir/images, масштабируя до разумных размеров. */
-    fun importImage(uri: Uri): Pair<String, IntArray>? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        appContext.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val maxDim = 1600
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) sample *= 2
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val bitmap = appContext.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
-        val name = "${UUID.randomUUID()}.png"
-        File(imagesDir, name).outputStream().use {
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        val size = intArrayOf(bitmap.width, bitmap.height)
-        bitmap.recycle()
-        name to size
-    }.getOrNull()
 
     fun deleteImage(name: String) {
         File(imagesDir, name).delete()

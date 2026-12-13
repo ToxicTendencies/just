@@ -213,6 +213,7 @@ private fun pluralShapes(n: Int): String {
 fun PropertiesSheet(
     vm: EditorViewModel,
     ui: EditorUi,
+    onReplaceImage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val shapes = ui.selectedShapes()
@@ -229,7 +230,7 @@ fun PropertiesSheet(
             }
         } else {
             key(selectionKey) {
-                PropertiesContent(vm, ui, shapes, onDone = {
+                PropertiesContent(vm, ui, shapes, onReplaceImage, onDone = {
                     vm.endLive()
                     onDismiss()
                 })
@@ -243,6 +244,7 @@ private fun PropertiesContent(
     vm: EditorViewModel,
     ui: EditorUi,
     shapes: List<Shape>,
+    onReplaceImage: (String) -> Unit,
     onDone: () -> Unit
 ) {
     val single = shapes.singleOrNull()
@@ -382,6 +384,40 @@ private fun PropertiesContent(
             onChange = { v -> vm.updateSelectionLive { it.copy(opacity = v) } },
             onFinished = { vm.endLive() }
         )
+
+        if (single != null && single.kind == ShapeKind.IMAGE) {
+            Spacer(Modifier.height(14.dp))
+            Text("Фото", style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { onReplaceImage(single.id) }) { Text("Заменить фото") }
+            }
+            LabeledSlider(
+                label = "Масштаб",
+                value = single.imageScale,
+                range = 1f..4f,
+                onChange = { v -> vm.setImageCrop(v, single.imageOffsetX, single.imageOffsetY) },
+                onFinished = { vm.endLive() }
+            )
+            LabeledSlider(
+                label = "Сдвиг по X",
+                value = single.imageOffsetX,
+                range = -1f..1f,
+                onChange = { v -> vm.setImageCrop(single.imageScale, v, single.imageOffsetY) },
+                onFinished = { vm.endLive() }
+            )
+            LabeledSlider(
+                label = "Сдвиг по Y",
+                value = single.imageOffsetY,
+                range = -1f..1f,
+                onChange = { v -> vm.setImageCrop(single.imageScale, single.imageOffsetX, v) },
+                onFinished = { vm.endLive() }
+            )
+            Text(
+                "Масштаб и сдвиг обрезают фото внутри блока",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
         Row(

@@ -2,7 +2,6 @@ package com.justdraw.wireframe.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -81,16 +80,26 @@ fun EditorScreen(vm: EditorViewModel) {
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(1f), LayoutDirection.Ltr) }
 
+    var replaceImageId by remember { mutableStateOf<String?>(null) }
+
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) vm.addImage(uri)
+        if (uri != null) {
+            val target = replaceImageId
+            if (target != null) vm.replaceImageShape(target, uri) else vm.addImage(uri)
+        }
+        replaceImageId = null
     }
 
     fun pickImage() {
-        imagePicker.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        replaceImageId = null
+        imagePicker.launch(arrayOf("image/*"))
+    }
+
+    fun replaceImage(id: String) {
+        replaceImageId = id
+        imagePicker.launch(arrayOf("image/*"))
     }
 
     BackHandler(enabled = drawerState.isOpen) {
@@ -167,6 +176,27 @@ fun EditorScreen(vm: EditorViewModel) {
                 }
             } catch (t: Throwable) {
                 snackbar.showSnackbar("Ошибка экспорта: ${t.message ?: "неизвестная"}")
+            }
+        }
+    }
+
+    fun exportPdfFile(share: Boolean) {
+        menuOpen = false
+        val pages = ui.doc.pages
+        val pageColor = ui.doc.pageColor
+        scope.launch {
+            try {
+                val file = exportPdf(context, pages, measurer, pageColor)
+                if (share) {
+                    sharePdf(context, file)
+                } else {
+                    val ok = savePdfToDownloads(context, file, "JustDraw.pdf")
+                    snackbar.showSnackbar(
+                        if (ok) "PDF сохранён в Загрузки/JustDraw" else "Не удалось сохранить PDF"
+                    )
+                }
+            } catch (t: Throwable) {
+                snackbar.showSnackbar("Ошибка PDF: ${t.message ?: "неизвестная"}")
             }
         }
     }
@@ -303,6 +333,12 @@ fun EditorScreen(vm: EditorViewModel) {
                                     MenuItem("Сохранить в галерею") { export(false) }
                                     MenuItem("Поделиться всеми экранами") { exportAll(true) }
                                     MenuItem("Сохранить все экраны") { exportAll(false) }
+                                    MenuItem("Поделиться PDF") { exportPdfFile(true) }
+                                    MenuItem("Сохранить PDF в Загрузки") { exportPdfFile(false) }
+                                    MenuItem("Вставить экран", enabled = vm.hasPageClipboard()) {
+                                        menuOpen = false
+                                        vm.pastePage()
+                                    }
                                     MenuItem("Очистить экран") {
                                         menuOpen = false
                                         clearDialog = true
@@ -430,7 +466,12 @@ fun EditorScreen(vm: EditorViewModel) {
     }
 
     if (showProps) {
-        PropertiesSheet(vm = vm, ui = ui, onDismiss = { showProps = false })
+        PropertiesSheet(
+            vm = vm,
+            ui = ui,
+            onReplaceImage = { id -> replaceImage(id) },
+            onDismiss = { showProps = false }
+        )
     }
 
     if (showLayers) {
@@ -512,6 +553,12 @@ fun EditorScreen(vm: EditorViewModel) {
                             pageMenuIndex = null
                             vm.copyPage(index)
                         }, modifier = Modifier.fillMaxWidth()) { Text("Копировать") }
+                        TextButton(onClick = {
+                            pageMenuIndex = null
+                            vm.movePage(index)
+                        }, modifier = Modifier.fillMaxWidth(), enabled = ui.doc.pages.size > 1) {
+                            Text("Перенести в другой проект")
+                        }
                         TextButton(onClick = {
                             pageMenuIndex = null
                             vm.selectPage(index)
@@ -752,10 +799,11 @@ private fun PagesRow(
 }
 
 @Composable
-private fun MenuItem(text: String, onClick: () -> Unit) {
+private fun MenuItem(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(text, fontSize = 14.sp) },
-        onClick = onClick
+        onClick = onClick,
+        enabled = enabled
     )
 }
 
