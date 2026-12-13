@@ -42,9 +42,12 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
     var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    var lastWasTap by remember { mutableStateOf(false) }
     val accent = Color(Palette.Accent)
+    val canvasBg = MaterialTheme.colorScheme.surfaceVariant
+    val pageBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
 
-    Box(modifier.fillMaxSize().background(Color(0xFFE9EAEE))) {
+    Box(modifier.fillMaxSize().background(canvasBg)) {
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -58,23 +61,24 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                         pts.add(down.position)
                         var multi = false
                         var marquee = false
+                        var moved = false
                         var lastCentroid = down.position
                         var lastSpread = 0f
 
-                        if (tool == Tool.SELECT) {
+                        val now = System.currentTimeMillis()
+                        val doubleTap = lastWasTap && now - lastTapAt < 400L &&
+                            (down.position - lastTapPos).getDistance() < 70f
+                        lastTapAt = now
+                        lastTapPos = down.position
+
+                        if (doubleTap) {
+                            // Любой двойной тап начинает рамку (даже поверх объекта).
+                            vm.beginMarquee(down.position)
+                            marquee = true
+                        } else if (tool == Tool.SELECT) {
                             marquee = vm.beginSelectDrag(down.position)
                         } else {
-                            val now = System.currentTimeMillis()
-                            val doubleTap = now - lastTapAt < 350L &&
-                                (down.position - lastTapPos).getDistance() < 60f
-                            lastTapAt = now
-                            lastTapPos = down.position
-                            if (doubleTap) {
-                                vm.beginMarquee(down.position)
-                                marquee = true
-                            } else {
-                                preview = pts.toList()
-                            }
+                            preview = pts.toList()
                         }
 
                         while (true) {
@@ -115,6 +119,7 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                                 pressed.forEach { it.consume() }
                             } else if (!multi) {
                                 val change = pressed.first()
+                                if ((change.position - down.position).getDistance() > 8f) moved = true
                                 if (marquee) {
                                     vm.updateMarquee(change.position)
                                 } else if (tool == Tool.DRAW) {
@@ -136,6 +141,7 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                         } else {
                             vm.endSelectDrag()
                         }
+                        lastWasTap = !multi && !moved
                     }
                 }
         ) {
@@ -167,7 +173,7 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                 )
             }
             drawRect(
-                color = Color(0x1F000000),
+                color = pageBorder,
                 topLeft = offset,
                 size = Size(screenW, screenH),
                 style = Stroke(width = 1f)

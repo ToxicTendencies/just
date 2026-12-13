@@ -79,6 +79,7 @@ import kotlin.math.min
 fun BlocksSheet(
     measurer: androidx.compose.ui.text.TextMeasurer,
     onPick: (BlockDef) -> Unit,
+    onPickImage: () -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -90,7 +91,7 @@ fun BlocksSheet(
         ) {
             Text("Библиотека блоков", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Нажмите на блок — он появится на холсте",
+                "Нажмите на блок — он появится на холсте. «Фото» откроет галерею",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -103,8 +104,13 @@ fun BlocksSheet(
             ) {
                 items(BlockDefs) { def ->
                     BlockTile(def, measurer) {
-                        onPick(def)
-                        onDismiss()
+                        if (def.kind == ShapeKind.IMAGE) {
+                            onDismiss()
+                            onPickImage()
+                        } else {
+                            onPick(def)
+                            onDismiss()
+                        }
                     }
                 }
             }
@@ -128,6 +134,9 @@ private fun BlockTile(def: BlockDef, measurer: androidx.compose.ui.text.TextMeas
             var s = makeShape(def.kind, 0f, 0f, def.w, previewH)
             if (def.kind == ShapeKind.TEXT) {
                 s = s.copy(fontSize = (def.fontSize * 0.5f).coerceAtLeast(6f), text = def.text.ifBlank { "Текст" })
+            }
+            if (def.corner > 0f) {
+                s = s.copy(corner = def.corner.coerceIn(0f, minOf(def.w, previewH) / 2f))
             }
             val tx = (size.width - def.w * scale) / 2f
             val ty = (size.height - previewH * scale) / 2f

@@ -87,3 +87,8 @@ val ScreensIcon: ImageVector = vec(
     "Screens",
     "M3 4h13v9H3V4zm2 2v5h9V6H5zm-1 8h15V7h2v9H4v-2z"
 )
+
+val TextIcon: ImageVector = vec(
+    "Text",
+    "M2.5 4v3h5v12h3V7h5V4h-13zm19 5h-9v3h3v7h3v-7h3V9z"
+)

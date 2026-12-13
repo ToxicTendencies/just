@@ -55,7 +55,8 @@ data class Shape(
     val fontSize: Float = 14f,
     val hidden: Boolean = false,
     val locked: Boolean = false,
-    val group: String? = null
+    val group: String? = null,
+    val imagePath: String? = null
 ) {
     val right: Float get() = x + w
     val bottom: Float get() = y + h

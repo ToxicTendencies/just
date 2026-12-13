@@ -2,6 +2,8 @@ package com.justdraw.wireframe.ui
 
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -11,6 +13,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -206,11 +210,35 @@ fun DrawScope.drawShape(s: Shape, m: TextMeasurer) {
         }
 
         ShapeKind.IMAGE -> {
-            fill?.let { drawRoundRect(it, tl, size, radius) }
+            val image = s.imagePath?.let { ImageAssets.load(it) }
+            if (image != null) {
+                val round = Path().apply {
+                    addRoundRect(RoundRect(Rect(s.x, s.y, s.right, s.bottom), radius))
+                }
+                clipPath(round) {
+                    val iw = image.width.toFloat().coerceAtLeast(1f)
+                    val ih = image.height.toFloat().coerceAtLeast(1f)
+                    val sc = max(w / iw, h / ih)
+                    val dw = (iw * sc).roundToInt().coerceAtLeast(1)
+                    val dh = (ih * sc).roundToInt().coerceAtLeast(1)
+                    drawImage(
+                        image = image,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(image.width, image.height),
+                        dstOffset = IntOffset(
+                            (s.x + (w - dw) / 2f).roundToInt(),
+                            (s.y + (h - dh) / 2f).roundToInt()
+                        ),
+                        dstSize = IntSize(dw, dh)
+                    )
+                }
+            } else {
+                fill?.let { drawRoundRect(it, tl, size, radius) }
+                val lineColor = stroke ?: colorOf(Palette.MidGray, op)
+                drawLine(lineColor, tl, Offset(s.x + w, s.y + h), strokeWidth = 1.2f)
+                drawLine(lineColor, Offset(s.x + w, s.y), Offset(s.x, s.y + h), strokeWidth = 1.2f)
+            }
             stroke?.let { drawRoundRect(it, tl, size, radius, style = Stroke(sw)) }
-            val lineColor = stroke ?: colorOf(Palette.MidGray, op)
-            drawLine(lineColor, tl, Offset(s.x + w, s.y + h), strokeWidth = 1.2f)
-            drawLine(lineColor, Offset(s.x + w, s.y), Offset(s.x, s.y + h), strokeWidth = 1.2f)
         }
 
         ShapeKind.AVATAR -> {

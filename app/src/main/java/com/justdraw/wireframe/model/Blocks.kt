@@ -8,12 +8,14 @@ data class BlockDef(
     val w: Float,
     val h: Float,
     val fontSize: Float = 18f,
-    val text: String = ""
+    val text: String = "",
+    val corner: Float = 0f
 )
 
 val BlockDefs = listOf(
     BlockDef(ShapeKind.RECT, "Прямоугольник", 180f, 120f),
-    BlockDef(ShapeKind.ELLIPSE, "Эллипс", 140f, 140f),
+    BlockDef(ShapeKind.RECT, "Круг", 140f, 140f, corner = 70f),
+    BlockDef(ShapeKind.RECT, "Скруглённый", 180f, 120f, corner = 16f),
     BlockDef(ShapeKind.LINE, "Линия", 200f, 1f),
     BlockDef(ShapeKind.TEXT, "Заголовок", 260f, 38f, fontSize = 30f, text = "Заголовок"),
     BlockDef(ShapeKind.TEXT, "Подзаголовок", 220f, 30f, fontSize = 22f, text = "Подзаголовок"),
@@ -23,7 +25,7 @@ val BlockDefs = listOf(
     BlockDef(ShapeKind.INPUT, "Поле ввода", 280f, 46f),
     BlockDef(ShapeKind.CHECKBOX, "Чекбокс", 170f, 26f),
     BlockDef(ShapeKind.TOGGLE, "Переключатель", 48f, 28f),
-    BlockDef(ShapeKind.IMAGE, "Изображение", 200f, 140f),
+    BlockDef(ShapeKind.IMAGE, "Фото", 200f, 140f),
     BlockDef(ShapeKind.AVATAR, "Аватар", 56f, 56f),
     BlockDef(ShapeKind.CARD, "Карточка", 240f, 160f),
     BlockDef(ShapeKind.LIST_ITEM, "Элемент списка", 300f, 64f),
@@ -130,9 +132,14 @@ fun placeShape(def: BlockDef, centerX: Float, centerY: Float, pageW: Float, page
     val x = (centerX - w / 2f).coerceIn(minX, maxX)
     val y = (centerY - h / 2f).coerceIn(minY, maxY)
     val shape = makeShape(def.kind, x, y, w, h)
-    return if (def.kind == ShapeKind.TEXT) {
-        shape.copy(fontSize = def.fontSize, text = def.text.ifBlank { "Текст" })
+    val withCorner = if (def.corner > 0f) {
+        shape.copy(corner = def.corner.coerceIn(0f, minOf(w, h) / 2f))
     } else {
         shape
+    }
+    return if (def.kind == ShapeKind.TEXT) {
+        withCorner.copy(fontSize = def.fontSize, text = def.text.ifBlank { "Текст" })
+    } else {
+        withCorner
     }
 }

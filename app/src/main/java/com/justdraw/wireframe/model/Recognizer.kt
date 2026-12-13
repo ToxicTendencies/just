@@ -39,15 +39,19 @@ object Recognizer {
         val diag = hypot(b.width, b.height)
 
         if (closed && b.width > 10f && b.height > 10f) {
-            // прямоугольник (в т.ч. скруглённый)
+            // Прямоугольник (в т.ч. скруглённый) — главный приоритет.
             if (looksLikeRect(pts, b)) {
                 return closedShape(ShapeKind.RECT, b)
             }
-            // эллипс / круг
-            if (ellipseScore(pts, b) <= 0.17f) {
-                return closedShape(ShapeKind.ELLIPSE, b)
+            // Круг/эллипс больше не отдельный тип: это прямоугольник со скруглением.
+            if (ellipseScore(pts, b) <= 0.20f) {
+                return closedShape(
+                    ShapeKind.RECT,
+                    b,
+                    corner = min(b.width, b.height) / 2f
+                )
             }
-            // многоугольник
+            // Многоугольник — только если контур явно угловатый.
             val vertices = simplifyClosed(pts, max(2f, diag * 0.06f))
             if (vertices.size in 3..12) {
                 return polylineShape(ShapeKind.POLYGON, vertices, closed = true)
@@ -61,7 +65,7 @@ object Recognizer {
     fun shapeFromWorldPoints(kind: ShapeKind, pts: List<Offset>, closed: Boolean): Shape =
         polylineShape(kind, pts, closed)
 
-    private fun closedShape(kind: ShapeKind, b: Bounds): Shape {
+    private fun closedShape(kind: ShapeKind, b: Bounds, corner: Float = 0f): Shape {
         return Shape(
             kind = kind,
             x = b.left,
@@ -71,7 +75,7 @@ object Recognizer {
             fill = Palette.LightFill,
             stroke = Palette.Ink,
             strokeWidth = 2.2f,
-            corner = 0f
+            corner = corner
         )
     }
 

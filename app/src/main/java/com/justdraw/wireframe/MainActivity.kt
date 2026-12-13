@@ -5,11 +5,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.justdraw.wireframe.ui.EditorScreen
+import com.justdraw.wireframe.ui.ImageAssets
 import com.justdraw.wireframe.ui.JustDrawTheme
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -19,9 +24,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        ImageAssets.baseDir = File(filesDir, "images")
         hideSystemBars()
         setContent {
-            JustDrawTheme {
+            val ui by vm.ui.collectAsState()
+            val dark = when (ui.themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            JustDrawTheme(darkTheme = dark) {
                 EditorScreen(vm)
             }
         }

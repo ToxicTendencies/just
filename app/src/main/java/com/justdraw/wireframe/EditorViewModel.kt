@@ -1,6 +1,7 @@
 package com.justdraw.wireframe
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -14,8 +15,10 @@ import com.justdraw.wireframe.model.Document
 import com.justdraw.wireframe.model.GroupInfo
 import com.justdraw.wireframe.model.Handle
 import com.justdraw.wireframe.model.Page
+import com.justdraw.wireframe.model.Palette
 import com.justdraw.wireframe.model.Recognizer
 import com.justdraw.wireframe.model.Shape
+import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
 import com.justdraw.wireframe.model.boundsOfShapes
 import com.justdraw.wireframe.model.newId
@@ -40,6 +43,8 @@ import kotlin.math.round
 
 data class Guide(val vertical: Boolean, val pos: Float)
 
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
 data class EditorUi(
     val loaded: Boolean = false,
     val currentProjectId: String? = null,
@@ -54,6 +59,7 @@ data class EditorUi(
     val snap: Boolean = true,
     val freehand: Boolean = false,
     val customColors: List<Int> = emptyList(),
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val marquee: Rect? = null,
     val guides: List<Guide> = emptyList(),
     val canUndo: Boolean = false,
@@ -84,7 +90,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             grid = prefs.getBoolean("grid", true),
             snap = prefs.getBoolean("snap", true),
             freehand = prefs.getBoolean("freehand", false),
-            customColors = readColors(prefs.getString(KEY_COLORS, null))
+            customColors = readColors(prefs.getString(KEY_COLORS, null)),
+            themeMode = readTheme(prefs.getString(KEY_THEME, null))
         )
     )
     val ui = _ui.asStateFlow()
@@ -284,6 +291,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(freehand = value) }
     }
 
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME, mode.name).apply()
+        _ui.update { it.copy(themeMode = mode) }
+    }
+
     fun setTool(tool: Tool) {
         endLive()
         _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList()) }
@@ -400,11 +412,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value
         val step = st.doc.gridSize.coerceAtLeast(1f)
         fun q(v: Float): Float = round(if (st.snap) v.snapTo(step) else v)
+        val w = max(1f, q(s.w))
+        val h = max(1f, q(s.h))
         return s.copy(
             x = q(s.x),
             y = q(s.y),
-            w = max(1f, q(s.w)),
-            h = max(1f, q(s.h))
+            w = w,
+            h = h,
+            corner = s.corner.coerceIn(0f, min(w, h) / 2f)
         )
     }
 
@@ -415,6 +430,64 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val shape = placeShape(def, center.x, center.y, page.w, page.h)
         addShape(shape)
         setTool(Tool.SELECT)
+    }
+
+    fun addText(text: String) {
+        val st = _ui.value
+        val page = st.doc.page()
+        val center = toWorld(Offset(st.canvasSize.width / 2f, st.canvasSize.height / 2f))
+        val w = min(280f, page.w - 32f).coerceAtLeast(80f)
+        val h = 40f
+        val shape = Shape(
+            kind = ShapeKind.TEXT,
+            x = (center.x - w / 2f).coerceIn(8f, max(8f, page.w - w - 8f)),
+            y = (center.y - h / 2f).coerceIn(8f, max(8f, page.h - h - 8f)),
+            w = w,
+            h = h,
+            fill = Palette.Ink,
+            stroke = null,
+            text = text.ifBlank { "Текст" },
+            fontSize = 18f
+        )
+        addShape(shape)
+        setTool(Tool.SELECT)
+    }
+
+    fun updateShapeText(id: String, text: String) {
+        updateShapesCommit(setOf(id)) { it.copy(text = text.ifBlank { "Текст" }) }
+    }
+
+    fun addImage(uri: Uri) {
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) { store.importImage(uri) } ?: return@launch
+            val (name, size) = imported
+            val st = _ui.value
+            val page = st.doc.page()
+            val maxW = page.w * 0.72f
+            val maxH = page.h * 0.55f
+            val ratio = size[0].toFloat() / size[1].toFloat().coerceAtLeast(1f)
+            var w = maxW
+            var h = w / ratio
+            if (h > maxH) {
+                h = maxH
+                w = h * ratio
+            }
+            val center = toWorld(Offset(st.canvasSize.width / 2f, st.canvasSize.height / 2f))
+            val shape = Shape(
+                kind = ShapeKind.IMAGE,
+                x = (center.x - w / 2f).coerceAtLeast(8f),
+                y = (center.y - h / 2f).coerceAtLeast(8f),
+                w = w,
+                h = h,
+                fill = null,
+                stroke = null,
+                strokeWidth = 0f,
+                corner = 0f,
+                imagePath = name
+            )
+            addShape(shape)
+            setTool(Tool.SELECT)
+        }
     }
 
     // ---------- группы ----------
@@ -562,6 +635,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun endMarquee() {
         val m = _ui.value.marquee ?: return
+        if (m.width < 8f && m.height < 8f) {
+            // Двойной тап без протяжки — обычное выделение объекта/группы под пальцем.
+            val hit = topmostAt(toWorld(Offset(m.left, m.top)))
+            _ui.update { it.copy(marquee = null) }
+            select(hit?.id)
+            return
+        }
         val a = toWorld(Offset(m.left, m.top))
         val b = toWorld(Offset(m.right, m.bottom))
         val l = min(a.x, b.x)
@@ -1274,11 +1354,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val KEY_LAST = "last_project"
         private const val KEY_COLORS = "custom_colors"
+        private const val KEY_THEME = "theme_mode"
 
         private fun readColors(raw: String?): List<Int> {
             if (raw.isNullOrBlank()) return emptyList()
             return raw.split(",").mapNotNull { it.trim().toIntOrNull() }
         }
+
+        private fun readTheme(raw: String?): ThemeMode =
+            runCatching { ThemeMode.valueOf(raw ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM)
     }
 }
 

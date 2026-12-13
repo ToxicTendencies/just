@@ -1,6 +1,9 @@
 package com.justdraw.wireframe.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
+import com.justdraw.wireframe.ThemeMode
 import com.justdraw.wireframe.model.Tool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,6 +80,18 @@ fun EditorScreen(vm: EditorViewModel) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(1f), LayoutDirection.Ltr) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) vm.addImage(uri)
+    }
+
+    fun pickImage() {
+        imagePicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -95,6 +111,9 @@ fun EditorScreen(vm: EditorViewModel) {
     var deleteProjectDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var aboutDialog by remember { mutableStateOf(false) }
+    var textDialogOpen by remember { mutableStateOf(false) }
+    var textEditId by remember { mutableStateOf<String?>(null) }
+    var textInitial by remember { mutableStateOf("Текст") }
 
     BackHandler(enabled = zen) { zen = false }
 
@@ -275,6 +294,10 @@ fun EditorScreen(vm: EditorViewModel) {
                                         menuOpen = false
                                         vm.selectAll()
                                     }
+                                    MenuItem("Вставить фото…") {
+                                        menuOpen = false
+                                        pickImage()
+                                    }
                                     HorizontalDivider()
                                     MenuItem("Поделиться PNG") { export(true) }
                                     MenuItem("Сохранить в галерею") { export(false) }
@@ -295,6 +318,19 @@ fun EditorScreen(vm: EditorViewModel) {
                                     }
                                     MenuCheckItem("Рисовать от руки", ui.freehand) {
                                         vm.setFreehand(!ui.freehand)
+                                        menuOpen = false
+                                    }
+                                    HorizontalDivider()
+                                    MenuCheckItem("Тема: системная", ui.themeMode == ThemeMode.SYSTEM) {
+                                        vm.setThemeMode(ThemeMode.SYSTEM)
+                                        menuOpen = false
+                                    }
+                                    MenuCheckItem("Светлая тема", ui.themeMode == ThemeMode.LIGHT) {
+                                        vm.setThemeMode(ThemeMode.LIGHT)
+                                        menuOpen = false
+                                    }
+                                    MenuCheckItem("Тёмная тема", ui.themeMode == ThemeMode.DARK) {
+                                        vm.setThemeMode(ThemeMode.DARK)
                                         menuOpen = false
                                     }
                                     HorizontalDivider()
@@ -348,6 +384,11 @@ fun EditorScreen(vm: EditorViewModel) {
                                 ToolButton(CursorIcon, "Выбор", ui.tool == Tool.SELECT) {
                                     vm.setTool(Tool.SELECT)
                                 }
+                                ToolButton(TextIcon, "Текст", false) {
+                                    textEditId = null
+                                    textInitial = "Текст"
+                                    textDialogOpen = true
+                                }
                                 ToolButton(BlocksIcon, "Блоки", false) {
                                     showBlocks = true
                                     showProps = false
@@ -383,6 +424,7 @@ fun EditorScreen(vm: EditorViewModel) {
         BlocksSheet(
             measurer = measurer,
             onPick = { def -> vm.addBlock(def) },
+            onPickImage = { pickImage() },
             onDismiss = { showBlocks = false }
         )
     }
@@ -408,6 +450,20 @@ fun EditorScreen(vm: EditorViewModel) {
             onConfirm = {
                 vm.renameProject(it)
                 renameProjectDialog = false
+            }
+        )
+    }
+
+    if (textDialogOpen) {
+        val editId = textEditId
+        TextInputDialog(
+            title = if (editId == null) "Добавить текст" else "Изменить текст",
+            label = "Текст",
+            initial = textInitial,
+            onDismiss = { textDialogOpen = false },
+            onConfirm = { value ->
+                if (editId == null) vm.addText(value) else vm.updateShapeText(editId, value)
+                textDialogOpen = false
             }
         )
     }
