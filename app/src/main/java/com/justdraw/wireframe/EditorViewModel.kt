@@ -262,6 +262,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() {
         endLive()
+        enteredGroup = null
         val prev = past.removeLastOrNull() ?: return
         future.addLast(_ui.value.doc)
         _ui.update { it.copy(doc = prev, selection = emptySet(), marquee = null, guides = emptyList()) }
@@ -271,6 +272,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun redo() {
         endLive()
+        enteredGroup = null
         val next = future.removeLastOrNull() ?: return
         past.addLast(_ui.value.doc)
         _ui.update { it.copy(doc = next, selection = emptySet(), marquee = null, guides = emptyList()) }
@@ -302,6 +304,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTool(tool: Tool) {
         endLive()
+        enteredGroup = null
         _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList()) }
     }
 
@@ -604,18 +607,49 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- выделение ----------
 
+    /** Группа, внутрь которой «вошли» двойным тапом (как в Figma). */
+    private var enteredGroup: String? = null
+
+    private fun isInsideEntered(shape: Shape, page: Page): Boolean {
+        val entered = enteredGroup ?: return false
+        var cur: String? = shape.group ?: return false
+        var guard = 0
+        while (cur != null && guard++ < 64) {
+            if (cur == entered) return true
+            cur = page.groups.firstOrNull { it.id == cur }?.parent
+        }
+        return false
+    }
+
     fun select(id: String?) {
         val page = _ui.value.doc.page()
         if (id == null) {
+            enteredGroup = null
             _ui.update { it.copy(selection = emptySet()) }
             return
         }
         val shape = page.shapes.firstOrNull { it.id == id }
         if (shape == null) {
+            enteredGroup = null
             _ui.update { it.copy(selection = emptySet()) }
             return
         }
-        _ui.update { it.copy(selection = expandGroup(shape, page)) }
+        val inside = isInsideEntered(shape, page)
+        if (!inside) enteredGroup = null
+        _ui.update { it.copy(selection = if (inside) setOf(shape.id) else expandGroup(shape, page)) }
+    }
+
+    /** Двойной тап: выбрать конкретный объект внутри группы. */
+    fun enterGroupAt(screen: Offset) {
+        val page = _ui.value.doc.page()
+        val hit = topmostAt(toWorld(screen))
+        if (hit == null) {
+            enteredGroup = null
+            _ui.update { it.copy(selection = emptySet()) }
+            return
+        }
+        enteredGroup = hit.group
+        _ui.update { it.copy(selection = setOf(hit.id)) }
     }
 
     fun selectGroup(groupId: String) {
@@ -698,6 +732,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         val a = toWorld(Offset(m.left, m.top))
         val b = toWorld(Offset(m.right, m.bottom))
+        enteredGroup = null
         val l = min(a.x, b.x)
         val t = min(a.y, b.y)
         val r = max(a.x, b.x)
@@ -766,7 +801,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(selection = emptySet(), marquee = Rect(screen.x, screen.y, screen.x, screen.y)) }
             return true
         }
-        val ids = expandGroup(hit, page)
+        val inside = isInsideEntered(hit, page)
+        if (!inside) enteredGroup = null
+        val ids = if (inside) setOf(hit.id) else expandGroup(hit, page)
         if (ids != st.selection) _ui.update { it.copy(selection = ids) }
         val shapes = page.shapes.filter { it.id in ids }
         val b = boundsOfShapes(shapes) ?: return false
@@ -1185,6 +1222,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun groupSelection() {
         val ids = _ui.value.selection
         if (ids.size < 2) return
+        enteredGroup = null
         structural { doc ->
             doc.mapCurrentPage { page ->
                 val selected = page.shapes.filter { it.id in ids }
@@ -1213,6 +1251,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ungroupSelection() {
         val st = _ui.value
+        enteredGroup = null
         val page = st.doc.page()
         val gid = st.selection.asSequence()
             .mapNotNull { id -> page.shapes.firstOrNull { it.id == id }?.group }

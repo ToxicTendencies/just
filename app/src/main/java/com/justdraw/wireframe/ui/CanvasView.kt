@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -105,7 +105,8 @@ fun EditorCanvas(
                         lastTapPos = down.position
 
                         if (doubleTap) {
-                            // Любой двойной тап начинает рамку (даже поверх объекта).
+                            // Двойной тап — вход в группу: выбираем конкретный объект (как в Figma).
+                            vm.enterGroupAt(down.position)
                             vm.beginMarquee(down.position)
                             marquee = true
                         } else if (tool == Tool.SELECT) {
@@ -329,19 +330,22 @@ fun EditorCanvas(
         }
 
         if (ui.loaded && ui.doc.page().shapes.isEmpty()) {
-            Surface(
+            // Без Surface: Material3 Surface перехватывает касания и создаёт «мёртвую» зону.
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                shadowElevation = 1.dp
+                    .padding(top = 12.dp)
+                    .shadow(1.dp, RoundedCornerShape(50))
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = if (ui.tool == Tool.DRAW) "Рисуйте пальцем — фигуры распознаются" else "Выберите фигуру на холсте",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

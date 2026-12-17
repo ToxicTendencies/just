@@ -257,46 +257,47 @@ fun EditorScreen(vm: EditorViewModel) {
                     modifier = Modifier.fillMaxSize(),
                     onEdgeSwipe = if (zenHidden) ({ zenHidden = false }) else null
                 )
-                if (!zenHidden) {
-                    ZenOverlay(
-                        ui = ui,
-                        pageIndex = ui.doc.safePageIndex(),
-                        pageCount = ui.doc.pages.size,
-                        onNewPage = {
-                            vm.addPage()
-                            vm.fitToScreen(1f)
-                        },
-                        onPrevPage = {
-                            vm.prevPage()
-                            vm.fitToScreen(1f)
-                        },
-                        onNextPage = {
-                            vm.nextPage()
-                            vm.fitToScreen(1f)
-                        },
-                        onExit = { exitZen() },
-                        onBlocks = {
-                            showBlocks = true
-                            showProps = false
-                            showLayers = false
-                        },
-                        onDraw = { vm.setTool(Tool.DRAW) },
-                        onSelect = { vm.setTool(Tool.SELECT) },
-                        onText = {
-                            textEditId = null
-                            textInitial = "Текст"
-                            textDialogOpen = true
-                        },
-                        onLayers = {
-                            showLayers = true
-                            showBlocks = false
-                            showProps = false
-                        },
-                        onForward = { vm.bringForward() },
-                        onBackward = { vm.sendBackward() },
-                        onHide = { zenHidden = true }
-                    )
-                }
+                ZenOverlay(
+                    ui = ui,
+                    pageIndex = ui.doc.safePageIndex(),
+                    pageCount = ui.doc.pages.size,
+                    historyOnly = zenHidden,
+                    onNewPage = {
+                        vm.addPage()
+                        vm.fitToScreen(1f)
+                    },
+                    onPrevPage = {
+                        vm.prevPage()
+                        vm.fitToScreen(1f)
+                    },
+                    onNextPage = {
+                        vm.nextPage()
+                        vm.fitToScreen(1f)
+                    },
+                    onExit = { exitZen() },
+                    onBlocks = {
+                        showBlocks = true
+                        showProps = false
+                        showLayers = false
+                    },
+                    onDraw = { vm.setTool(Tool.DRAW) },
+                    onSelect = { vm.setTool(Tool.SELECT) },
+                    onText = {
+                        textEditId = null
+                        textInitial = "Текст"
+                        textDialogOpen = true
+                    },
+                    onLayers = {
+                        showLayers = true
+                        showBlocks = false
+                        showProps = false
+                    },
+                    onUndo = { vm.undo() },
+                    onRedo = { vm.redo() },
+                    onGroup = { vm.groupSelection() },
+                    onUngroup = { vm.ungroupSelection() },
+                    onHide = { zenHidden = true }
+                )
             }
         } else {
             Scaffold(
@@ -705,6 +706,7 @@ private fun ZenOverlay(
     ui: EditorUi,
     pageIndex: Int,
     pageCount: Int,
+    historyOnly: Boolean,
     onNewPage: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
@@ -714,84 +716,101 @@ private fun ZenOverlay(
     onSelect: () -> Unit,
     onText: () -> Unit,
     onLayers: () -> Unit,
-    onForward: () -> Unit,
-    onBackward: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onGroup: () -> Unit,
+    onUngroup: () -> Unit,
     onHide: () -> Unit
 ) {
     Box(Modifier.fillMaxSize()) {
-        // Верх слева: новый / предыдущий / следующий холст
-        Row(
-            Modifier.align(Alignment.TopStart).padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ZenBtn(Icons.Default.Add, "Новый холст", onClick = onNewPage)
+        if (!historyOnly) {
+            // Верх слева: новый / предыдущий / следующий холст
+            Row(
+                Modifier.align(Alignment.TopStart).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ZenBtn(Icons.Default.Add, "Новый холст", onClick = onNewPage)
+                ZenBtn(
+                    Icons.Default.KeyboardArrowLeft,
+                    "Предыдущий холст",
+                    enabled = pageIndex > 0,
+                    onClick = onPrevPage
+                )
+                ZenBtn(
+                    Icons.Default.KeyboardArrowRight,
+                    "Следующий холст",
+                    enabled = pageIndex < pageCount - 1,
+                    onClick = onNextPage
+                )
+            }
+
+            // Верх справа: выход из полного экрана
             ZenBtn(
-                Icons.Default.KeyboardArrowLeft,
-                "Предыдущий холст",
-                enabled = pageIndex > 0,
-                onClick = onPrevPage
-            )
-            ZenBtn(
-                Icons.Default.KeyboardArrowRight,
-                "Следующий холст",
-                enabled = pageIndex < pageCount - 1,
-                onClick = onNextPage
+                FullscreenExitIcon,
+                "Выйти из полного экрана",
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                onClick = onExit
             )
         }
 
-        // Верх справа: выход из полного экрана
-        ZenBtn(
-            FullscreenExitIcon,
-            "Выйти из полного экрана",
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-            onClick = onExit
-        )
-
-        // Левая колонка: инструменты сверху, порядок фигур ниже
+        // Левая колонка: инструменты сверху, история (отмена/повтор) ниже.
+        // При скрытом интерфейсе остаются только отмена и повтор.
         Column(
             Modifier
                 .align(Alignment.CenterStart)
                 .fillMaxHeight()
                 .padding(start = 8.dp, top = 64.dp, bottom = 24.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ZenBtn(BlocksIcon, "Блоки", onClick = onBlocks)
-                ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW, onClick = onDraw)
-                ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT, onClick = onSelect)
-                ZenBtn(TextIcon, "Текст", onClick = onText)
+            if (!historyOnly) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ZenBtn(BlocksIcon, "Блоки", onClick = onBlocks)
+                    ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW, onClick = onDraw)
+                    ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT, onClick = onSelect)
+                    ZenBtn(TextIcon, "Текст", onClick = onText)
+                    if (ui.canGroupSelection()) {
+                        ZenBtn(GroupIcon, "Группировать", onClick = onGroup)
+                    }
+                    if (ui.selectedGroup != null) {
+                        ZenBtn(UngroupIcon, "Разгруппировать", onClick = onUngroup)
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(194.dp))
             }
             Spacer(Modifier.weight(1f))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ZenBtn(Icons.Default.KeyboardArrowUp, "Вперёд", onClick = onForward)
-                ZenBtn(Icons.Default.KeyboardArrowDown, "Назад", onClick = onBackward)
+                ZenBtn(UndoIcon, "Отменить", enabled = ui.canUndo, onClick = onUndo)
+                ZenBtn(RedoIcon, "Повторить", enabled = ui.canRedo, onClick = onRedo)
             }
             Spacer(Modifier.weight(1.4f))
         }
 
         // Правая колонка: слои (высокая кнопка) и скрытие интерфейса
-        Column(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .padding(end = 8.dp, top = 64.dp, bottom = 24.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .width(44.dp)
-                    .height(194.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onLayers)
+        if (!historyOnly) {
+            Column(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(end = 8.dp, top = 64.dp, bottom = 24.dp)
             ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(LayersIcon, contentDescription = "Слои", modifier = Modifier.size(24.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(194.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onLayers)
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(LayersIcon, contentDescription = "Слои", modifier = Modifier.size(24.dp))
+                    }
                 }
+                Spacer(Modifier.weight(1f))
+                ZenBtn(EyeOffIcon, "Скрыть интерфейс", onClick = onHide)
+                Spacer(Modifier.weight(1.4f))
             }
-            Spacer(Modifier.weight(1f))
-            ZenBtn(EyeOffIcon, "Скрыть интерфейс", onClick = onHide)
-            Spacer(Modifier.weight(1.4f))
         }
     }
 }
