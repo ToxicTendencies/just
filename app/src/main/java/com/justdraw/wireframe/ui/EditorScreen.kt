@@ -6,21 +6,30 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -51,7 +60,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.TextMeasurer
@@ -112,6 +124,7 @@ fun EditorScreen(vm: EditorViewModel) {
     var showSettings by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
     var zen by remember { mutableStateOf(false) }
+    var zenHidden by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var renameProjectDialog by remember { mutableStateOf(false) }
     var renamePageIndex by remember { mutableStateOf<Int?>(null) }
@@ -124,7 +137,15 @@ fun EditorScreen(vm: EditorViewModel) {
     var textEditId by remember { mutableStateOf<String?>(null) }
     var textInitial by remember { mutableStateOf("Текст") }
 
-    BackHandler(enabled = zen) { zen = false }
+    fun exitZen() {
+        zen = false
+        zenHidden = false
+        vm.fitToScreen()
+    }
+
+    BackHandler(enabled = zen) {
+        if (zenHidden) zenHidden = false else exitZen()
+    }
 
     fun safeName(name: String): String =
         name.replace(Regex("[^A-Za-zА-Яа-я0-9_-]+"), "_").trim('_').ifBlank { "screen" }
@@ -233,22 +254,64 @@ fun EditorScreen(vm: EditorViewModel) {
         } else if (zen) {
             Box(Modifier.fillMaxSize()) {
                 EditorCanvas(vm, ui, measurer, Modifier.fillMaxSize())
-                ZenBar(
-                    tool = ui.tool,
-                    onDraw = { vm.setTool(Tool.DRAW) },
-                    onSelect = { vm.setTool(Tool.SELECT) },
-                    onBlocks = {
-                        showBlocks = true
-                        showProps = false
-                        showLayers = false
-                    },
-                    onLayers = {
-                        showLayers = true
-                        showBlocks = false
-                        showProps = false
-                    },
-                    onExit = { zen = false; vm.fitToScreen() }
-                )
+                if (zenHidden) {
+                    // Интерфейс скрыт: тап по экрану возвращает кнопки.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.none { it.pressed }) break
+                                        ev.changes.forEach { it.consume() }
+                                    }
+                                    zenHidden = false
+                                }
+                            }
+                    )
+                } else {
+                    ZenOverlay(
+                        ui = ui,
+                        pageIndex = ui.doc.safePageIndex(),
+                        pageCount = ui.doc.pages.size,
+                        onNewPage = {
+                            vm.addPage()
+                            vm.fitToScreen(1f)
+                        },
+                        onPrevPage = {
+                            vm.prevPage()
+                            vm.fitToScreen(1f)
+                        },
+                        onNextPage = {
+                            vm.nextPage()
+                            vm.fitToScreen(1f)
+                        },
+                        onExit = { exitZen() },
+                        onBlocks = {
+                            showBlocks = true
+                            showProps = false
+                            showLayers = false
+                        },
+                        onDraw = { vm.setTool(Tool.DRAW) },
+                        onSelect = { vm.setTool(Tool.SELECT) },
+                        onText = {
+                            textEditId = null
+                            textInitial = "Текст"
+                            textDialogOpen = true
+                        },
+                        onLayers = {
+                            showLayers = true
+                            showBlocks = false
+                            showProps = false
+                        },
+                        onForward = { vm.bringForward() },
+                        onBackward = { vm.sendBackward() },
+                        onHide = { zenHidden = true }
+                    )
+                }
             }
         } else {
             Scaffold(
@@ -291,7 +354,11 @@ fun EditorScreen(vm: EditorViewModel) {
                             IconButton(onClick = { vm.redo() }, enabled = ui.canRedo) {
                                 Icon(RedoIcon, contentDescription = "Повторить")
                             }
-                            IconButton(onClick = { zen = true; vm.fitToScreen() }) {
+                            IconButton(onClick = {
+                                zen = true
+                                zenHidden = false
+                                vm.fitToScreen(1f)
+                            }) {
                                 Icon(FullscreenIcon, contentDescription = "Полный экран")
                             }
                             Box {
@@ -306,7 +373,8 @@ fun EditorScreen(vm: EditorViewModel) {
                                     MenuItem("Полный экран") {
                                         menuOpen = false
                                         zen = true
-                                        vm.fitToScreen()
+                                        zenHidden = false
+                                        vm.fitToScreen(1f)
                                     }
                                     MenuItem("Вписать в экран") {
                                         menuOpen = false
@@ -643,49 +711,131 @@ fun EditorScreen(vm: EditorViewModel) {
     }
 }
 
+/**
+ * Полноэкранный оверлей по эскизу: сверху управление холстами,
+ * слева инструменты и порядок фигур, справа слои и скрытие интерфейса.
+ */
 @Composable
-private fun ZenBar(
-    tool: Tool,
+private fun ZenOverlay(
+    ui: EditorUi,
+    pageIndex: Int,
+    pageCount: Int,
+    onNewPage: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onExit: () -> Unit,
+    onBlocks: () -> Unit,
     onDraw: () -> Unit,
     onSelect: () -> Unit,
-    onBlocks: () -> Unit,
+    onText: () -> Unit,
     onLayers: () -> Unit,
-    onExit: () -> Unit
+    onForward: () -> Unit,
+    onBackward: () -> Unit,
+    onHide: () -> Unit
 ) {
-    Box(Modifier.fillMaxSize().padding(top = 10.dp), contentAlignment = Alignment.TopCenter) {
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            shadowElevation = 8.dp
+    Box(Modifier.fillMaxSize()) {
+        // Верх слева: новый / предыдущий / следующий холст
+        Row(
+            Modifier.align(Alignment.TopStart).padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ZenIcon(PencilIcon, "Рисовать", tool == Tool.DRAW, onDraw)
-                ZenIcon(CursorIcon, "Выбор", tool == Tool.SELECT, onSelect)
-                ZenIcon(BlocksIcon, "Блоки", false, onBlocks)
-                ZenIcon(LayersIcon, "Слои", false, onLayers)
-                ZenIcon(FullscreenExitIcon, "Выйти из полного экрана", false, onExit)
+            ZenBtn(Icons.Default.Add, "Новый холст", onClick = onNewPage)
+            ZenBtn(
+                Icons.Default.KeyboardArrowLeft,
+                "Предыдущий холст",
+                enabled = pageIndex > 0,
+                onClick = onPrevPage
+            )
+            ZenBtn(
+                Icons.Default.KeyboardArrowRight,
+                "Следующий холст",
+                enabled = pageIndex < pageCount - 1,
+                onClick = onNextPage
+            )
+        }
+
+        // Верх справа: выход из полного экрана
+        ZenBtn(
+            FullscreenExitIcon,
+            "Выйти из полного экрана",
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            onClick = onExit
+        )
+
+        // Левая колонка: инструменты сверху, порядок фигур ниже
+        Column(
+            Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .padding(start = 8.dp, top = 64.dp, bottom = 24.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ZenBtn(BlocksIcon, "Блоки", onClick = onBlocks)
+                ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW, onClick = onDraw)
+                ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT, onClick = onSelect)
+                ZenBtn(TextIcon, "Текст", onClick = onText)
             }
+            Spacer(Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ZenBtn(Icons.Default.KeyboardArrowUp, "Вперёд", onClick = onForward)
+                ZenBtn(Icons.Default.KeyboardArrowDown, "Назад", onClick = onBackward)
+            }
+            Spacer(Modifier.weight(1.4f))
+        }
+
+        // Правая колонка: слои (высокая кнопка) и скрытие интерфейса
+        Column(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(end = 8.dp, top = 64.dp, bottom = 24.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(194.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onLayers)
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(LayersIcon, contentDescription = "Слои", modifier = Modifier.size(24.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            ZenBtn(EyeOffIcon, "Скрыть интерфейс", onClick = onHide)
+            Spacer(Modifier.weight(1.4f))
         }
     }
 }
 
 @Composable
-private fun ZenIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun ZenBtn(
+    icon: ImageVector,
     description: String,
-    active: Boolean,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp)
-        )
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.35f)
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp))
+        }
     }
 }
 

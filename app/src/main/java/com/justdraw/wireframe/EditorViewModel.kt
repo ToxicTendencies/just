@@ -102,6 +102,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var saveJob: Job? = null
     private var viewInitialized = false
     private var pendingFit = false
+    private var fitPadding = 0.94f
 
     private val past = ArrayDeque<Document>()
     private val future = ArrayDeque<Document>()
@@ -359,13 +360,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value
         if (st.canvasSize.width <= 0f) return
         val page = st.doc.page()
-        val scale = fitScaleFor(page.w, page.h, st.canvasSize)
+        val scale = fitScaleFor(page.w, page.h, st.canvasSize, fitPadding)
         val offset = pageOffsetFor(page.w, page.h, st.canvasSize, scale)
         _ui.update { it.copy(scale = scale, offset = offset) }
     }
 
-    /** Вписать при следующем изменении размера холста (например, при входе в полный экран). */
-    fun fitToScreen() {
+    /**
+     * Вписать экран в область холста (при следующем изменении размера — тоже).
+     * [padding] = 1f — во весь экран без полей (полноэкранный режим).
+     */
+    fun fitToScreen(padding: Float = 0.94f) {
+        fitPadding = padding
         pendingFit = true
         resetView()
     }
@@ -1245,6 +1250,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             doc.copy(pages = doc.pages + Page(name = "Экран $n"), currentPage = doc.pages.size)
         }
         select(null)
+    }
+
+    fun prevPage() {
+        val i = _ui.value.doc.safePageIndex()
+        if (i > 0) selectPage(i - 1)
+    }
+
+    fun nextPage() {
+        val i = _ui.value.doc.safePageIndex()
+        if (i < _ui.value.doc.pages.lastIndex) selectPage(i + 1)
     }
 
     fun duplicatePage(index: Int) {
