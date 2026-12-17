@@ -6,8 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,7 +61,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.TextMeasurer
@@ -253,26 +250,14 @@ fun EditorScreen(vm: EditorViewModel) {
             }
         } else if (zen) {
             Box(Modifier.fillMaxSize()) {
-                EditorCanvas(vm, ui, measurer, Modifier.fillMaxSize())
-                if (zenHidden) {
-                    // Интерфейс скрыт: тап по экрану возвращает кнопки.
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    down.consume()
-                                    while (true) {
-                                        val ev = awaitPointerEvent()
-                                        if (ev.changes.none { it.pressed }) break
-                                        ev.changes.forEach { it.consume() }
-                                    }
-                                    zenHidden = false
-                                }
-                            }
-                    )
-                } else {
+                EditorCanvas(
+                    vm = vm,
+                    ui = ui,
+                    measurer = measurer,
+                    modifier = Modifier.fillMaxSize(),
+                    onEdgeSwipe = if (zenHidden) ({ zenHidden = false }) else null
+                )
+                if (!zenHidden) {
                     ZenOverlay(
                         ui = ui,
                         pageIndex = ui.doc.safePageIndex(),

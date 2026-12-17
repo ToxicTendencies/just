@@ -78,7 +78,8 @@ private data class DragInfo(
     val shapes: List<Shape>,
     val bounds: Bounds,
     val handle: Handle,
-    val startWorld: Offset
+    val startWorld: Offset,
+    val refCorner: Offset? = null
 )
 
 enum class AlignMode { LEFT, CENTER_H, RIGHT, TOP, CENTER_V, BOTTOM }
@@ -727,6 +728,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val selectedBounds = boundsOfShapes(selected)
         if (selectedBounds != null) {
             val rect = screenRect(selectedBounds, st.scale, st.offset)
+            // Ручка скругления прямоугольника (как в Figma) — приоритет над ресайзом.
+            if (selected.size == 1 && selected[0].kind == ShapeKind.RECT) {
+                val s = selected[0]
+                val off = 20f + (s.corner * st.scale).coerceAtLeast(0f)
+                val offX = min(off, rect.width / 2f)
+                val offY = min(off, rect.height / 2f)
+                val dots = listOf(
+                    Offset(rect.left + offX, rect.top + offY),
+                    Offset(rect.right - offX, rect.top + offY),
+                    Offset(rect.left + offX, rect.bottom - offY),
+                    Offset(rect.right - offX, rect.bottom - offY)
+                )
+                val di = dots.indexOfFirst { (screen - it).getDistance() <= 16f }
+                if (di >= 0) {
+                    val ref = Offset(
+                        if (di == 0 || di == 2) s.x else s.right,
+                        if (di == 0 || di == 1) s.y else s.bottom
+                    )
+                    beginLive()
+                    dragInfo = DragInfo(selected, selectedBounds, Handle.RADIUS, world, ref)
+                    return false
+                }
+            }
             val handle = handlePoints(rect)
                 .firstOrNull { (_, p) -> (screen - p).getDistance() <= 30f }
                 ?.first
@@ -762,6 +786,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val step = st.doc.gridSize.coerceAtLeast(1f)
         fun snapX(v: Float) = if (st.snap) v.snapTo(step) else v
         fun snapY(v: Float) = if (st.snap) v.snapTo(step) else v
+
+        // Скругление: тянем точку от угла к центру.
+        if (d.handle == Handle.RADIUS) {
+            val ref = d.refCorner ?: return
+            val padW = 20f / st.scale.coerceAtLeast(0.01f)
+            var c = min(abs(world.x - ref.x), abs(world.y - ref.y)) - padW
+            if (st.snap) c = c.snapTo(step)
+            c = c.coerceIn(0f, min(o.width, o.height) / 2f)
+            replaceShapesLive(d.shapes.associate { it.id to it.copy(corner = c) })
+            return
+        }
 
         var nx = o.left
         var ny = o.top
@@ -809,6 +844,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             Handle.L -> {
                 nx = snapX(o.left + dx); nw = o.right - nx
             }
+
+            // Обрабатывается выше (early return), здесь только для exhaustiveness.
+            Handle.RADIUS -> Unit
         }
 
         if (nw < 8f) {

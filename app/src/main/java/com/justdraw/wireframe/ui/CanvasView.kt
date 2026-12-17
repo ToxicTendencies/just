@@ -34,11 +34,19 @@ import androidx.compose.ui.unit.dp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
 import com.justdraw.wireframe.model.Palette
+import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
 import com.justdraw.wireframe.model.boundsOfShapes
+import kotlin.math.abs
 
 @Composable
-fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modifier: Modifier = Modifier) {
+fun EditorCanvas(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    measurer: TextMeasurer,
+    modifier: Modifier = Modifier,
+    onEdgeSwipe: (() -> Unit)? = null
+) {
     var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -52,10 +60,35 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { vm.setCanvasSize(Size(it.width.toFloat(), it.height.toFloat())) }
-                .pointerInput(ui.tool) {
+                .pointerInput(ui.tool, onEdgeSwipe != null) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+
+                        // Скрытый интерфейс: свайп от верхнего/нижнего края внутрь
+                        // возвращает кнопки (как системная навигация жестами).
+                        val edgePx = 28.dp.toPx()
+                        val fromTop = down.position.y <= edgePx
+                        val fromBottom = down.position.y >= size.height - edgePx
+                        if (onEdgeSwipe != null && (fromTop || fromBottom)) {
+                            var triggered = false
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val pressed = ev.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                val dy = pressed.first().position.y - down.position.y
+                                if (!triggered && abs(dy) >= 44f &&
+                                    ((fromTop && dy > 0f) || (fromBottom && dy < 0f))
+                                ) {
+                                    triggered = true
+                                }
+                                ev.changes.forEach { it.consume() }
+                            }
+                            lastWasTap = false
+                            if (triggered) onEdgeSwipe()
+                            return@awaitEachGesture
+                        }
+
                         val tool = ui.tool
                         val pts = ArrayList<Offset>()
                         pts.add(down.position)
@@ -226,6 +259,31 @@ fun EditorCanvas(vm: EditorViewModel, ui: EditorUi, measurer: TextMeasurer, modi
                                 size = Size(hs, hs),
                                 style = Stroke(width = 1.2.dp.toPx())
                             )
+                        }
+
+                        // Точки скругления в углах прямоугольника (как в Figma).
+                        val single = selected.singleOrNull()
+                        if (single != null && single.kind == ShapeKind.RECT && !single.locked) {
+                            val cr = (single.corner * scale).coerceAtLeast(0f)
+                            val pad = 20f + cr
+                            val offX = minOf(pad, r.width / 2f)
+                            val offY = minOf(pad, r.height / 2f)
+                            val hr = 4.5.dp.toPx()
+                            val dots = listOf(
+                                Offset(r.left + offX, r.top + offY),
+                                Offset(r.right - offX, r.top + offY),
+                                Offset(r.left + offX, r.bottom - offY),
+                                Offset(r.right - offX, r.bottom - offY)
+                            )
+                            for (c in dots) {
+                                drawCircle(color = Color.White, radius = hr, center = c)
+                                drawCircle(
+                                    color = accent,
+                                    radius = hr,
+                                    center = c,
+                                    style = Stroke(width = 1.4.dp.toPx())
+                                )
+                            }
                         }
                     }
                 }

@@ -2,6 +2,7 @@ package com.justdraw.wireframe.model
 
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -39,12 +40,16 @@ object Recognizer {
         val diag = hypot(b.width, b.height)
 
         if (closed && b.width > 10f && b.height > 10f) {
-            // Прямоугольник (в т.ч. скруглённый) — главный приоритет.
+            // Прямоугольник — главный приоритет.
             if (looksLikeRect(pts, b)) {
-                return closedShape(ShapeKind.RECT, b)
+                return closedShape(ShapeKind.RECT, b, corner = estimateCorner(raw, b))
             }
-            // Круг/эллипс больше не отдельный тип: это прямоугольник со скруглением.
-            if (ellipseScore(pts, b) <= 0.20f) {
+            // Шумный прямоугольник: контур идёт вдоль сторон, а углы острые.
+            if (rectScore(pts, b) >= 0.60f && sharpCornerCount(pts, b) >= 3) {
+                return closedShape(ShapeKind.RECT, b, corner = estimateCorner(raw, b))
+            }
+            // Круг — только если контур действительно круглый (углов нет).
+            if (ellipseScore(pts, b) <= 0.13f) {
                 return closedShape(
                     ShapeKind.RECT,
                     b,
@@ -193,6 +198,34 @@ object Recognizer {
         return true
     }
 
+    /**
+     * Оценка радиуса скругления: у скруглённого угла контур не доходит до угла bbox
+     * на расстояние d = r·(√2−1), значит r ≈ d·2.414. У острого угла d ≈ 0 (шум),
+     * поэтому при маленьком r возвращаем 0.
+     */
+    private fun estimateCorner(points: List<Offset>, b: Bounds): Float {
+        val corners = listOf(
+            Offset(b.left, b.top),
+            Offset(b.right, b.top),
+            Offset(b.right, b.bottom),
+            Offset(b.left, b.bottom)
+        )
+        var sum = 0f
+        for (c in corners) {
+            var minD = Float.MAX_VALUE
+            for (p in points) {
+                val d = hypot(p.x - c.x, p.y - c.y)
+                if (d < minD) minD = d
+            }
+            sum += minD
+        }
+        val r = (sum / 4f) * 2.4142f
+        val minSide = min(b.width, b.height)
+        // Скругление должно быть заметным (≥8% меньшей стороны), иначе это шум.
+        if (r < max(6f, minSide * 0.08f)) return 0f
+        return min(r, minSide / 2f)
+    }
+
     private fun ellipseScore(points: List<Offset>, b: Bounds): Float {
         val rx = max(b.width / 2f, 0.001f)
         val ry = max(b.height / 2f, 0.001f)
@@ -203,6 +236,61 @@ object Recognizer {
             sum += abs(hypot(nx, ny) - 1f)
         }
         return sum / points.size
+    }
+
+    /**
+     * Считает «острые» углы контура: берём диагональные экстремумы и измеряем
+     * в них угол между точками на расстоянии ~20% меньшей стороны.
+     * У прямоугольника угол ≈90°, у круга ≈160° — этого достаточно,
+     * чтобы отличить шумный прямоугольник от круга.
+     */
+    private fun sharpCornerCount(points: List<Offset>, b: Bounds): Int {
+        if (points.size < 8) return 0
+        val step = max(6f, min(b.width, b.height) * 0.2f)
+        val dirs = listOf(
+            Offset(1f, 1f),
+            Offset(-1f, 1f),
+            Offset(-1f, -1f),
+            Offset(1f, -1f)
+        )
+        var sharp = 0
+        for (d in dirs) {
+            var idx = 0
+            var best = -Float.MAX_VALUE
+            for (i in points.indices) {
+                val dot = points[i].x * d.x + points[i].y * d.y
+                if (dot > best) {
+                    best = dot
+                    idx = i
+                }
+            }
+            val p = points[idx]
+            val a = walkAlong(points, idx, -1, step) ?: continue
+            val c = walkAlong(points, idx, 1, step) ?: continue
+            val ux = a.x - p.x
+            val uy = a.y - p.y
+            val vx = c.x - p.x
+            val vy = c.y - p.y
+            val lu = hypot(ux, uy)
+            val lv = hypot(vx, vy)
+            if (lu < 1f || lv < 1f) continue
+            val cos = ((ux * vx + uy * vy) / (lu * lv)).coerceIn(-1f, 1f)
+            if (acos(cos) * 57.2957795f <= 140f) sharp++
+        }
+        return sharp
+    }
+
+    /** Идёт вдоль траектории (dir = ±1) на расстояние не меньше [minDist]. */
+    private fun walkAlong(points: List<Offset>, from: Int, dir: Int, minDist: Float): Offset? {
+        var acc = 0f
+        var i = from
+        while (true) {
+            val j = i + dir
+            if (j < 0 || j >= points.size) return if (acc > 0f) points[i] else null
+            acc += hypot(points[j].x - points[i].x, points[j].y - points[i].y)
+            i = j
+            if (acc >= minDist) return points[i]
+        }
     }
 
     private fun simplifyClosed(points: List<Offset>, eps: Float): List<Offset> {

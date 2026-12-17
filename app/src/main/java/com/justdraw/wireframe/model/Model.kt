@@ -12,7 +12,7 @@ fun newId(): String = UUID.randomUUID().toString()
 
 enum class Tool { DRAW, SELECT }
 
-enum class Handle { MOVE, TL, T, TR, R, BR, B, BL, L }
+enum class Handle { MOVE, TL, T, TR, R, BR, B, BL, L, RADIUS }
 
 @Serializable
 enum class ShapeKind {
