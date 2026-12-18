@@ -733,7 +733,7 @@ fun ZenLayersPanel(
             .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
             .shadow(10.dp, shape)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+            .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), shape)
     ) {
         Row(
