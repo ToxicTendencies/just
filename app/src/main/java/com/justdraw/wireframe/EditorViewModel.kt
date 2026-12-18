@@ -610,6 +610,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Группа, внутрь которой «вошли» двойным тапом (как в Figma). */
     private var enteredGroup: String? = null
 
+    /** Стартовая точка рамки выделения (иначе рамка «ползёт» при движении влево/вверх). */
+    private var marqueeAnchor: Offset? = null
+
     private fun isInsideEntered(shape: Shape, page: Page): Boolean {
         val entered = enteredGroup ?: return false
         var cur: String? = shape.group ?: return false
@@ -698,6 +701,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- рамка выделения ----------
 
     fun beginMarquee(screen: Offset) {
+        marqueeAnchor = screen
         dragInfo = null
         _ui.update {
             it.copy(
@@ -708,14 +712,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateMarquee(screen: Offset) {
-        val m = _ui.value.marquee ?: return
+        val anchor = marqueeAnchor ?: _ui.value.marquee?.topLeft ?: return
         _ui.update {
             it.copy(
                 marquee = Rect(
-                    min(m.left, screen.x),
-                    min(m.top, screen.y),
-                    max(m.left, screen.x),
-                    max(m.top, screen.y)
+                    min(anchor.x, screen.x),
+                    min(anchor.y, screen.y),
+                    max(anchor.x, screen.x),
+                    max(anchor.y, screen.y)
                 )
             )
         }
@@ -726,6 +730,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (m.width < 8f && m.height < 8f) {
             // Двойной тап без протяжки — обычное выделение объекта/группы под пальцем.
             val hit = topmostAt(toWorld(Offset(m.left, m.top)))
+            marqueeAnchor = null
             _ui.update { it.copy(marquee = null) }
             select(hit?.id)
             return
@@ -744,10 +749,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val inside = s.x >= l - 0.5f && s.y >= t - 0.5f && s.right <= r + 0.5f && s.bottom <= bt + 0.5f
             if (inside) selected.addAll(expandGroup(s, page))
         }
+        marqueeAnchor = null
         _ui.update { it.copy(marquee = null, selection = selected) }
     }
 
     fun cancelMarquee() {
+        marqueeAnchor = null
         _ui.update { it.copy(marquee = null) }
     }
 
@@ -798,6 +805,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val hit = topmostAt(world)
         if (hit == null) {
             dragInfo = null
+            marqueeAnchor = screen
             _ui.update { it.copy(selection = emptySet(), marquee = Rect(screen.x, screen.y, screen.x, screen.y)) }
             return true
         }

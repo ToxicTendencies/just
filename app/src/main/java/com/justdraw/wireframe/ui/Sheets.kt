@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -28,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -698,6 +702,265 @@ fun LayersSheet(
                 vm.renameGroup(g.id, name)
                 renameGroup = null
             }
+        )
+    }
+}
+
+/**
+ * Слои в полноэкранном режиме: компактная полоска с быстрыми действиями.
+ * Нажатие на заголовок разворачивает её в боковую панель (как в Figma/Illustrator).
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ZenLayersPanel(
+    vm: EditorViewModel,
+    ui: EditorUi,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val page = ui.doc.page()
+    val tree = remember(page) { buildLayerTree(page) }
+    var multi by remember { mutableStateOf(false) }
+    var renameGroup by remember { mutableStateOf<GroupInfo?>(null) }
+    val shape = if (expanded) RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+    else RoundedCornerShape(12.dp)
+
+    Column(
+        modifier
+            .width(if (expanded) 248.dp else 152.dp)
+            .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
+            .shadow(10.dp, shape)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), shape)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { if (expanded) onCollapse() else onExpand() }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                LayersIcon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (expanded) "Слои" else "Слои (${tree.size})",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowLeft,
+                contentDescription = if (expanded) "Свернуть слои" else "Развернуть слои",
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+        if (expanded) {
+            Row(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SmallChip("Всё", false) { vm.selectAll() }
+                SmallChip(if (multi) "Мульти ✓" else "Мульти", multi) { multi = !multi }
+                if (ui.canGroupSelection()) SmallChip("Группа", false) { vm.groupSelection() }
+                if (ui.selectedGroup != null) SmallChip("Разгрупп.", false) { vm.ungroupSelection() }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        }
+
+        if (page.shapes.isEmpty() && page.groups.isEmpty()) {
+            Text(
+                "Пусто",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+            )
+        } else if (expanded) {
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 4.dp)) {
+                items(tree, key = { it.group?.id ?: it.shape?.id ?: "row" }) { item ->
+                    val g = item.group
+                    if (g != null) {
+                        val members = shapesOfGroup(page, g.id)
+                        val hidden = members.isNotEmpty() && members.all { it.hidden }
+                        val locked = members.isNotEmpty() && members.all { it.locked }
+                        val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                        val hasChildren = page.groups.any { it.parent == g.id } || page.shapes.any { it.group == g.id }
+                        GroupRow(
+                            group = g,
+                            depth = item.depth,
+                            selected = selected,
+                            hidden = hidden,
+                            locked = locked,
+                            hasChildren = hasChildren,
+                            onToggle = {
+                                if (multi) vm.toggleGroupSelection(g.id) else vm.selectGroup(g.id)
+                            },
+                            onExpand = { vm.setGroupCollapsed(g.id, !g.collapsed) },
+                            onRename = { renameGroup = g },
+                            onHidden = { vm.setGroupHidden(g.id, !hidden) },
+                            onLocked = { vm.setGroupLocked(g.id, !locked) },
+                            onUp = { vm.moveGroup(g.id, 1) },
+                            onDown = { vm.moveGroup(g.id, -1) }
+                        )
+                    } else {
+                        val s = item.shape ?: return@items
+                        LayerRow(
+                            shape = s,
+                            depth = item.depth,
+                            selected = s.id in ui.selection,
+                            canMoveUp = page.shapes.lastOrNull()?.id != s.id,
+                            canMoveDown = page.shapes.firstOrNull()?.id != s.id,
+                            onSelect = { if (multi) vm.toggleSelection(s.id) else vm.select(s.id) },
+                            onHidden = { vm.setHidden(s.id, !s.hidden) },
+                            onLocked = { vm.setLocked(s.id, !s.locked) },
+                            onUp = { vm.moveShape(s.id, 1) },
+                            onDown = { vm.moveShape(s.id, -1) }
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                for (item in tree.take(5)) {
+                    val g = item.group
+                    if (g != null) {
+                        val members = shapesOfGroup(page, g.id)
+                        val hidden = members.isNotEmpty() && members.all { it.hidden }
+                        val locked = members.isNotEmpty() && members.all { it.locked }
+                        val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                        CompactLayerRow(
+                            label = g.name,
+                            depth = item.depth,
+                            selected = selected,
+                            hidden = hidden,
+                            locked = locked,
+                            isGroup = true,
+                            onSelect = { vm.selectGroup(g.id) },
+                            onHidden = { vm.setGroupHidden(g.id, !hidden) },
+                            onLocked = { vm.setGroupLocked(g.id, !locked) }
+                        )
+                    } else {
+                        val s = item.shape ?: continue
+                        CompactLayerRow(
+                            label = layerLabel(s),
+                            depth = item.depth,
+                            selected = s.id in ui.selection,
+                            hidden = s.hidden,
+                            locked = s.locked,
+                            isGroup = false,
+                            onSelect = { vm.select(s.id) },
+                            onHidden = { vm.setHidden(s.id, !s.hidden) },
+                            onLocked = { vm.setLocked(s.id, !s.locked) }
+                        )
+                    }
+                }
+                if (tree.size > 5) {
+                    Text(
+                        "Ещё ${tree.size - 5}…",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    renameGroup?.let { g ->
+        TextInputDialog(
+            title = "Имя группы",
+            label = "Группа",
+            initial = g.name,
+            onDismiss = { renameGroup = null },
+            onConfirm = { name ->
+                vm.renameGroup(g.id, name)
+                renameGroup = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun CompactLayerRow(
+    label: String,
+    depth: Int,
+    selected: Boolean,
+    hidden: Boolean,
+    locked: Boolean,
+    isGroup: Boolean,
+    onSelect: () -> Unit,
+    onHidden: () -> Unit,
+    onLocked: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .clickable(onClick = onSelect)
+            .padding(start = (4 + depth * 8).dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isGroup) {
+            Icon(
+                GroupIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (isGroup) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = if (hidden) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        CompactLayerIcon(
+            icon = if (hidden) EyeOffIcon else EyeIcon,
+            description = if (hidden) "Показать" else "Скрыть",
+            tint = if (hidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onHidden
+        )
+        CompactLayerIcon(
+            icon = if (locked) LockIcon else UnlockIcon,
+            description = if (locked) "Разблокировать" else "Заблокировать",
+            tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onLocked
+        )
+    }
+}
+
+@Composable
+private fun CompactLayerIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(26.dp)) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = tint,
+            modifier = Modifier.size(15.dp)
         )
     }
 }

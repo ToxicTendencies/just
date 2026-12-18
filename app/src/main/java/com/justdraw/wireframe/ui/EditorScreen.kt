@@ -122,6 +122,7 @@ fun EditorScreen(vm: EditorViewModel) {
     var showOverview by remember { mutableStateOf(false) }
     var zen by remember { mutableStateOf(false) }
     var zenHidden by remember { mutableStateOf(false) }
+    var zenLayersOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var renameProjectDialog by remember { mutableStateOf(false) }
     var renamePageIndex by remember { mutableStateOf<Int?>(null) }
@@ -137,6 +138,7 @@ fun EditorScreen(vm: EditorViewModel) {
     fun exitZen() {
         zen = false
         zenHidden = false
+        zenLayersOpen = false
         vm.fitToScreen()
     }
 
@@ -287,17 +289,29 @@ fun EditorScreen(vm: EditorViewModel) {
                         textInitial = "Текст"
                         textDialogOpen = true
                     },
-                    onLayers = {
-                        showLayers = true
-                        showBlocks = false
-                        showProps = false
-                    },
                     onUndo = { vm.undo() },
                     onRedo = { vm.redo() },
                     onGroup = { vm.groupSelection() },
                     onUngroup = { vm.ungroupSelection() },
-                    onHide = { zenHidden = true }
+                    onHide = {
+                        zenHidden = true
+                        zenLayersOpen = false
+                    }
                 )
+                if (!zenHidden) {
+                    ZenLayersPanel(
+                        vm = vm,
+                        ui = ui,
+                        expanded = zenLayersOpen,
+                        onExpand = { zenLayersOpen = true },
+                        onCollapse = { zenLayersOpen = false },
+                        modifier = if (zenLayersOpen) {
+                            Modifier.align(Alignment.CenterEnd).padding(top = 56.dp, bottom = 8.dp)
+                        } else {
+                            Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 8.dp)
+                        }
+                    )
+                }
             }
         } else {
             Scaffold(
@@ -715,7 +729,6 @@ private fun ZenOverlay(
     onDraw: () -> Unit,
     onSelect: () -> Unit,
     onText: () -> Unit,
-    onLayers: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onGroup: () -> Unit,
@@ -785,7 +798,7 @@ private fun ZenOverlay(
             Spacer(Modifier.weight(1.4f))
         }
 
-        // Правая колонка: слои (высокая кнопка) и скрытие интерфейса
+        // Правая колонка: скрытие интерфейса (слои — отдельной полосой сверху)
         if (!historyOnly) {
             Column(
                 Modifier
@@ -793,20 +806,7 @@ private fun ZenOverlay(
                     .fillMaxHeight()
                     .padding(end = 8.dp, top = 64.dp, bottom = 24.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .width(44.dp)
-                        .height(194.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onLayers)
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(LayersIcon, contentDescription = "Слои", modifier = Modifier.size(24.dp))
-                    }
-                }
+                Spacer(Modifier.height(194.dp))
                 Spacer(Modifier.weight(1f))
                 ZenBtn(EyeOffIcon, "Скрыть интерфейс", onClick = onHide)
                 Spacer(Modifier.weight(1.4f))
