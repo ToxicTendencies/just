@@ -104,11 +104,12 @@ fun EditorCanvas(
                         lastTapAt = now
                         lastTapPos = down.position
 
+                        var doubleTapGesture = false
                         if (doubleTap) {
-                            // Двойной тап — вход в группу: выбираем конкретный объект (как в Figma).
+                            // Двойной тап — вход в группу на уровень глубже (как в Figma).
+                            doubleTapGesture = true
+                            if (tool != Tool.SELECT) vm.setTool(Tool.SELECT)
                             vm.enterGroupAt(down.position)
-                            vm.beginMarquee(down.position)
-                            marquee = true
                         } else if (tool == Tool.SELECT) {
                             marquee = vm.beginSelectDrag(down.position)
                         } else {
@@ -126,6 +127,8 @@ fun EditorCanvas(
                                     if (marquee) {
                                         vm.cancelMarquee()
                                         marquee = false
+                                    } else if (doubleTapGesture) {
+                                        // Разрешаем пинч/зум после входа в группу, выделение сохраняем.
                                     } else if (tool == Tool.DRAW) {
                                         pts.clear()
                                         preview = emptyList()
@@ -154,7 +157,9 @@ fun EditorCanvas(
                             } else if (!multi) {
                                 val change = pressed.first()
                                 if ((change.position - down.position).getDistance() > 8f) moved = true
-                                if (marquee) {
+                                if (doubleTapGesture) {
+                                    // Выделение уже выполнено при двойном тапе.
+                                } else if (marquee) {
                                     vm.updateMarquee(change.position)
                                 } else if (tool == Tool.DRAW) {
                                     pts.add(change.position)
@@ -169,13 +174,15 @@ fun EditorCanvas(
                         if (marquee) {
                             preview = emptyList()
                             if (!multi) vm.endMarquee()
+                        } else if (doubleTapGesture) {
+                            preview = emptyList()
                         } else if (tool == Tool.DRAW) {
                             preview = emptyList()
                             if (!multi) vm.finishStroke(pts.toList())
                         } else {
                             vm.endSelectDrag()
                         }
-                        lastWasTap = !multi && !moved
+                        lastWasTap = !multi && !moved && !doubleTapGesture
                     }
                 }
         ) {

@@ -69,9 +69,64 @@ data class EditorUi(
 ) {
     val selectionBounds: Bounds? get() = boundsOfShapes(selectedShapes())
 
-    val selectedGroup: String? get() = selectedShapes().firstOrNull()?.group
+    /**
+     * Группа, выделенная целиком (как в Figma): возвращает id самой внешней группы,
+     * чьи видимые объекты совпадают с выделением. Для одного объекта внутри группы — null.
+     */
+    val selectedGroup: String?
+        get() {
+            if (selection.isEmpty()) return null
+            val page = doc.page()
+            var best: String? = null
+            var bestDepth = Int.MAX_VALUE
+            for (g in page.groups) {
+                if (visibleGroupShapeIds(page, g.id) != selection) continue
+                var depth = 0
+                var cur: String? = g.parent
+                var guard = 0
+                while (cur != null && guard++ < 64) {
+                    depth++
+                    cur = page.groups.firstOrNull { it.id == cur }?.parent
+                }
+                if (depth < bestDepth) {
+                    bestDepth = depth
+                    best = g.id
+                }
+            }
+            return best
+        }
 
     fun selectedShapes(): List<Shape> = doc.page().shapes.filter { it.id in selection }
+}
+
+/** Цепочка групп для объекта: от самой внешней к непосредственной группе объекта. */
+private fun groupChainOf(shape: Shape, page: Page): List<String> {
+    val out = ArrayList<String>()
+    var cur: String? = shape.group ?: return out
+    var guard = 0
+    while (cur != null && guard++ < 64) {
+        out.add(cur)
+        cur = page.groups.firstOrNull { it.id == cur }?.parent
+    }
+    out.reverse()
+    return out
+}
+
+/** Видимые объекты группы со всеми вложенными группами. */
+private fun visibleGroupShapeIds(page: Page, groupId: String): Set<String> {
+    val ids = HashSet<String>()
+    val queue = ArrayDeque<String>()
+    queue.add(groupId)
+    while (queue.isNotEmpty()) {
+        val id = queue.removeFirst()
+        if (!ids.add(id)) continue
+        page.groups.filter { it.parent == id }.forEach { queue.add(it.id) }
+    }
+    val out = LinkedHashSet<String>()
+    for (s in page.shapes) {
+        if (!s.hidden && s.group != null && s.group in ids) out.add(s.id)
+    }
+    return out
 }
 
 private data class DragInfo(
@@ -262,7 +317,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() {
         endLive()
-        enteredGroup = null
+        enteredGroups = emptyList()
         val prev = past.removeLastOrNull() ?: return
         future.addLast(_ui.value.doc)
         _ui.update { it.copy(doc = prev, selection = emptySet(), marquee = null, guides = emptyList()) }
@@ -272,7 +327,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun redo() {
         endLive()
-        enteredGroup = null
+        enteredGroups = emptyList()
         val next = future.removeLastOrNull() ?: return
         past.addLast(_ui.value.doc)
         _ui.update { it.copy(doc = next, selection = emptySet(), marquee = null, guides = emptyList()) }
@@ -304,7 +359,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTool(tool: Tool) {
         endLive()
-        enteredGroup = null
+        enteredGroups = emptyList()
         _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList()) }
     }
 
@@ -607,52 +662,89 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- выделение ----------
 
-    /** Группа, внутрь которой «вошли» двойным тапом (как в Figma). */
-    private var enteredGroup: String? = null
+    /** Стек «входов» в группы двойным тапом (от внешней к внутренней, как в Figma). */
+    private var enteredGroups: List<String> = emptyList()
 
     /** Стартовая точка рамки выделения (иначе рамка «ползёт» при движении влево/вверх). */
     private var marqueeAnchor: Offset? = null
 
-    private fun isInsideEntered(shape: Shape, page: Page): Boolean {
-        val entered = enteredGroup ?: return false
-        var cur: String? = shape.group ?: return false
-        var guard = 0
-        while (cur != null && guard++ < 64) {
-            if (cur == entered) return true
-            cur = page.groups.firstOrNull { it.id == cur }?.parent
+    /** Самый глубокий из «входных» контекстов, который встречается в цепочке групп объекта. */
+    private fun contextIndex(chain: List<String>): Int {
+        var best = -1
+        for (i in chain.indices) {
+            if (chain[i] in enteredGroups) best = i
         }
-        return false
+        return best
+    }
+
+    /**
+     * Выделение при клике внутри уже открытой группы: выбираем прямой дочерний
+     * элемент текущего контекста — вложенную группу целиком или сам объект.
+     */
+    private fun selectionInsideContext(hit: Shape, page: Page): Set<String> {
+        val chain = groupChainOf(hit, page)
+        val idx = contextIndex(chain)
+        if (idx < 0) return expandGroup(hit, page)
+        enteredGroups = enteredGroups.take(idx + 1)
+        return if (idx == chain.lastIndex) setOf(hit.id) else visibleGroupShapeIds(page, chain[idx + 1])
+    }
+
+    private fun selectHit(hit: Shape?, page: Page) {
+        if (hit == null) {
+            enteredGroups = emptyList()
+            _ui.update { it.copy(selection = emptySet()) }
+            return
+        }
+        val chain = groupChainOf(hit, page)
+        val inside = enteredGroups.isNotEmpty() && contextIndex(chain) >= 0
+        if (!inside) enteredGroups = emptyList()
+        val ids = if (inside) selectionInsideContext(hit, page) else expandGroup(hit, page)
+        _ui.update { it.copy(selection = ids) }
     }
 
     fun select(id: String?) {
         val page = _ui.value.doc.page()
-        if (id == null) {
-            enteredGroup = null
-            _ui.update { it.copy(selection = emptySet()) }
-            return
-        }
-        val shape = page.shapes.firstOrNull { it.id == id }
-        if (shape == null) {
-            enteredGroup = null
-            _ui.update { it.copy(selection = emptySet()) }
-            return
-        }
-        val inside = isInsideEntered(shape, page)
-        if (!inside) enteredGroup = null
-        _ui.update { it.copy(selection = if (inside) setOf(shape.id) else expandGroup(shape, page)) }
+        val shape = id?.let { sid -> page.shapes.firstOrNull { it.id == sid } }
+        selectHit(shape, page)
     }
 
-    /** Двойной тап: выбрать конкретный объект внутри группы. */
+    /**
+     * Двойной тап (как в Figma): спускаемся на один уровень внутрь группы.
+     * Первый двойной тап входит в верхнюю группу и выбирает вложенную группу или объект,
+     * следующий — входит во вложенную группу и т.д.
+     */
     fun enterGroupAt(screen: Offset) {
         val page = _ui.value.doc.page()
         val hit = topmostAt(toWorld(screen))
         if (hit == null) {
-            enteredGroup = null
+            enteredGroups = emptyList()
             _ui.update { it.copy(selection = emptySet()) }
             return
         }
-        enteredGroup = hit.group
-        _ui.update { it.copy(selection = setOf(hit.id)) }
+        val chain = groupChainOf(hit, page)
+        if (chain.isEmpty()) {
+            enteredGroups = emptyList()
+            _ui.update { it.copy(selection = setOf(hit.id)) }
+            return
+        }
+        val idx = if (enteredGroups.isEmpty()) -1 else contextIndex(chain)
+        if (idx < 0) {
+            // Входим в верхнюю группу объекта.
+            enteredGroups = listOf(chain[0])
+            val ids = if (chain.size == 1) setOf(hit.id) else visibleGroupShapeIds(page, chain[1])
+            _ui.update { it.copy(selection = ids) }
+            return
+        }
+        enteredGroups = enteredGroups.take(idx + 1)
+        if (idx == chain.lastIndex) {
+            // Уже внутри непосредственной группы объекта — выбираем сам объект.
+            _ui.update { it.copy(selection = setOf(hit.id)) }
+            return
+        }
+        val next = chain[idx + 1]
+        enteredGroups = enteredGroups + next
+        val ids = if (next == chain.last()) setOf(hit.id) else visibleGroupShapeIds(page, chain[idx + 2])
+        _ui.update { it.copy(selection = ids) }
     }
 
     fun selectGroup(groupId: String) {
@@ -737,7 +829,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         val a = toWorld(Offset(m.left, m.top))
         val b = toWorld(Offset(m.right, m.bottom))
-        enteredGroup = null
+        enteredGroups = emptyList()
         val l = min(a.x, b.x)
         val t = min(a.y, b.y)
         val r = max(a.x, b.x)
@@ -806,12 +898,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (hit == null) {
             dragInfo = null
             marqueeAnchor = screen
+            enteredGroups = emptyList()
             _ui.update { it.copy(selection = emptySet(), marquee = Rect(screen.x, screen.y, screen.x, screen.y)) }
             return true
         }
-        val inside = isInsideEntered(hit, page)
-        if (!inside) enteredGroup = null
-        val ids = if (inside) setOf(hit.id) else expandGroup(hit, page)
+        val chain = groupChainOf(hit, page)
+        val inside = enteredGroups.isNotEmpty() && contextIndex(chain) >= 0
+        if (!inside) enteredGroups = emptyList()
+        val ids = if (inside) selectionInsideContext(hit, page) else expandGroup(hit, page)
         if (ids != st.selection) _ui.update { it.copy(selection = ids) }
         val shapes = page.shapes.filter { it.id in ids }
         val b = boundsOfShapes(shapes) ?: return false
@@ -1230,7 +1324,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun groupSelection() {
         val ids = _ui.value.selection
         if (ids.size < 2) return
-        enteredGroup = null
+        enteredGroups = emptyList()
         structural { doc ->
             doc.mapCurrentPage { page ->
                 val selected = page.shapes.filter { it.id in ids }
@@ -1259,12 +1353,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ungroupSelection() {
         val st = _ui.value
-        enteredGroup = null
+        enteredGroups = emptyList()
         val page = st.doc.page()
-        val gid = st.selection.asSequence()
-            .mapNotNull { id -> page.shapes.firstOrNull { it.id == id }?.group }
-            .firstOrNull { g -> page.groups.any { it.id == g } }
-            ?: return
+        val gid = st.selectedGroup ?: return
         structural { doc ->
             doc.mapCurrentPage { p ->
                 val group = p.groups.firstOrNull { it.id == gid } ?: return@mapCurrentPage p

@@ -553,7 +553,7 @@ fun EditorUi.canGroupSelection(): Boolean {
     if (selection.size < 2) return false
     val page = doc.page()
     for (g in page.groups) {
-        val ids = shapesOfGroup(page, g.id).mapTo(HashSet()) { it.id }
+        val ids = shapesOfGroup(page, g.id).filter { !it.hidden }.mapTo(HashSet()) { it.id }
         if (ids.isNotEmpty() && ids.size == selection.size && selection.containsAll(ids)) return false
     }
     return true
