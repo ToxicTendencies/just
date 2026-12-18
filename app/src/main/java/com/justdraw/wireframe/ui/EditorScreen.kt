@@ -340,144 +340,140 @@ fun EditorScreen(vm: EditorViewModel) {
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = {
-                                vm.refreshProjects()
-                                scope.launch { drawerState.open() }
-                            }) {
-                                Icon(Icons.Default.Menu, contentDescription = "Проекты")
-                            }
-                        },
-                        title = {
-                            Column(
-                                Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { renameProjectDialog = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    ui.doc.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    ui.doc.page().name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = { vm.undo() }, enabled = ui.canUndo) {
-                                Icon(UndoIcon, contentDescription = "Отменить")
-                            }
-                            IconButton(onClick = { vm.redo() }, enabled = ui.canRedo) {
-                                Icon(RedoIcon, contentDescription = "Повторить")
-                            }
-                            IconButton(onClick = {
-                                layersOpen = false
-                                zen = true
-                                zenHidden = false
-                                vm.fitToScreen(1f)
-                            }) {
-                                Icon(FullscreenIcon, contentDescription = "Полный экран")
-                            }
-                            Box {
-                                IconButton(onClick = { menuOpen = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Ещё")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TopBarButton(Icons.Default.Menu, "Проекты") {
+                            vm.refreshProjects()
+                            scope.launch { drawerState.open() }
+                        }
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { renameProjectDialog = true }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                ui.doc.name,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                ui.doc.page().name,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TopBarButton(UndoIcon, "Отменить", enabled = ui.canUndo) { vm.undo() }
+                        TopBarButton(RedoIcon, "Повторить", enabled = ui.canRedo) { vm.redo() }
+                        TopBarButton(FullscreenIcon, "Полный экран") {
+                            layersOpen = false
+                            zen = true
+                            zenHidden = false
+                            vm.fitToScreen(1f)
+                        }
+                        Box {
+                            TopBarButton(Icons.Default.MoreVert, "Ещё") { menuOpen = true }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                MenuItem("Все экраны…") {
+                                    menuOpen = false
+                                    showOverview = true
                                 }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                    MenuItem("Все экраны…") {
-                                        menuOpen = false
-                                        showOverview = true
-                                    }
-                                    MenuItem("Полный экран") {
-                                        menuOpen = false
-                                        layersOpen = false
-                                        zen = true
-                                        zenHidden = false
-                                        vm.fitToScreen(1f)
-                                    }
-                                    MenuItem("Вписать в экран") {
-                                        menuOpen = false
-                                        vm.resetView()
-                                    }
-                                    MenuItem("Холст и сетка…") {
-                                        menuOpen = false
-                                        showSettings = true
-                                    }
-                                    MenuItem("Слои…") {
-                                        menuOpen = false
-                                        layersOpen = true
-                                    }
-                                    MenuItem("Выделить всё") {
-                                        menuOpen = false
-                                        vm.selectAll()
-                                    }
-                                    MenuItem("Вставить фото…") {
-                                        menuOpen = false
-                                        pickImage()
-                                    }
-                                    HorizontalDivider()
-                                    MenuItem("Поделиться PNG") { export(true) }
-                                    MenuItem("Сохранить в галерею") { export(false) }
-                                    MenuItem("Поделиться всеми экранами") { exportAll(true) }
-                                    MenuItem("Сохранить все экраны") { exportAll(false) }
-                                    MenuItem("Поделиться PDF") { exportPdfFile(true) }
-                                    MenuItem("Сохранить PDF в Загрузки") { exportPdfFile(false) }
-                                    MenuItem("Вставить экран", enabled = vm.hasPageClipboard()) {
-                                        menuOpen = false
-                                        vm.pastePage()
-                                    }
-                                    MenuItem("Очистить экран") {
-                                        menuOpen = false
-                                        clearDialog = true
-                                    }
-                                    HorizontalDivider()
-                                    MenuCheckItem("Сетка", ui.grid) {
-                                        vm.setGrid(!ui.grid)
-                                        menuOpen = false
-                                    }
-                                    MenuCheckItem("Привязка к сетке", ui.snap) {
-                                        vm.setSnap(!ui.snap)
-                                        menuOpen = false
-                                    }
-                                    MenuCheckItem("Рисовать от руки", ui.freehand) {
-                                        vm.setFreehand(!ui.freehand)
-                                        menuOpen = false
-                                    }
-                                    HorizontalDivider()
-                                    MenuCheckItem("Тема: системная", ui.themeMode == ThemeMode.SYSTEM) {
-                                        vm.setThemeMode(ThemeMode.SYSTEM)
-                                        menuOpen = false
-                                    }
-                                    MenuCheckItem("Светлая тема", ui.themeMode == ThemeMode.LIGHT) {
-                                        vm.setThemeMode(ThemeMode.LIGHT)
-                                        menuOpen = false
-                                    }
-                                    MenuCheckItem("Тёмная тема", ui.themeMode == ThemeMode.DARK) {
-                                        vm.setThemeMode(ThemeMode.DARK)
-                                        menuOpen = false
-                                    }
-                                    HorizontalDivider()
-                                    MenuItem("Переименовать проект") {
-                                        menuOpen = false
-                                        renameProjectDialog = true
-                                    }
-                                    MenuItem("Удалить проект") {
-                                        menuOpen = false
-                                        deleteProjectDialog = true
-                                    }
-                                    MenuItem("О приложении") {
-                                        menuOpen = false
-                                        aboutDialog = true
-                                    }
+                                MenuItem("Полный экран") {
+                                    menuOpen = false
+                                    layersOpen = false
+                                    zen = true
+                                    zenHidden = false
+                                    vm.fitToScreen(1f)
+                                }
+                                MenuItem("Вписать в экран") {
+                                    menuOpen = false
+                                    vm.resetView()
+                                }
+                                MenuItem("Холст и сетка…") {
+                                    menuOpen = false
+                                    showSettings = true
+                                }
+                                MenuItem("Слои…") {
+                                    menuOpen = false
+                                    layersOpen = true
+                                }
+                                MenuItem("Выделить всё") {
+                                    menuOpen = false
+                                    vm.selectAll()
+                                }
+                                MenuItem("Вставить фото…") {
+                                    menuOpen = false
+                                    pickImage()
+                                }
+                                HorizontalDivider()
+                                MenuItem("Поделиться PNG") { export(true) }
+                                MenuItem("Сохранить в галерею") { export(false) }
+                                MenuItem("Поделиться всеми экранами") { exportAll(true) }
+                                MenuItem("Сохранить все экраны") { exportAll(false) }
+                                MenuItem("Поделиться PDF") { exportPdfFile(true) }
+                                MenuItem("Сохранить PDF в Загрузки") { exportPdfFile(false) }
+                                MenuItem("Вставить экран", enabled = vm.hasPageClipboard()) {
+                                    menuOpen = false
+                                    vm.pastePage()
+                                }
+                                MenuItem("Очистить экран") {
+                                    menuOpen = false
+                                    clearDialog = true
+                                }
+                                HorizontalDivider()
+                                MenuCheckItem("Сетка", ui.grid) {
+                                    vm.setGrid(!ui.grid)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Привязка к сетке", ui.snap) {
+                                    vm.setSnap(!ui.snap)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Рисовать от руки", ui.freehand) {
+                                    vm.setFreehand(!ui.freehand)
+                                    menuOpen = false
+                                }
+                                HorizontalDivider()
+                                MenuCheckItem("Тема: системная", ui.themeMode == ThemeMode.SYSTEM) {
+                                    vm.setThemeMode(ThemeMode.SYSTEM)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Светлая тема", ui.themeMode == ThemeMode.LIGHT) {
+                                    vm.setThemeMode(ThemeMode.LIGHT)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Тёмная тема", ui.themeMode == ThemeMode.DARK) {
+                                    vm.setThemeMode(ThemeMode.DARK)
+                                    menuOpen = false
+                                }
+                                HorizontalDivider()
+                                MenuItem("Переименовать проект") {
+                                    menuOpen = false
+                                    renameProjectDialog = true
+                                }
+                                MenuItem("Удалить проект") {
+                                    menuOpen = false
+                                    deleteProjectDialog = true
+                                }
+                                MenuItem("О приложении") {
+                                    menuOpen = false
+                                    aboutDialog = true
                                 }
                             }
                         }
-                    )
+                    }
                 }
             ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding)) {
@@ -540,7 +536,7 @@ fun EditorScreen(vm: EditorViewModel) {
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(
-                                    top = 8.dp,
+                                    top = 44.dp,
                                     bottom = if (ui.selection.isNotEmpty()) 152.dp else 88.dp
                                 )
                         )
@@ -993,6 +989,37 @@ private fun DockButton(
     }
 }
 
+@Composable
+private fun TopBarButton(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        Modifier
+            .padding(horizontal = 2.dp)
+            .size(40.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clip(RoundedCornerShape(11.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                RoundedCornerShape(11.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PagesRow(
@@ -1005,58 +1032,66 @@ private fun PagesRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val current = ui.doc.safePageIndex()
-        ui.doc.pages.forEachIndexed { index, page ->
-            val selected = index == current
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                shadowElevation = if (selected) 0.dp else 1.dp,
-                modifier = Modifier.combinedClickable(
-                    onClick = { onSelect(index) },
-                    onLongClick = { onLongPress(index) }
-                )
-            ) {
-                Text(
-                    page.name,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                )
+        Row(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ui.doc.pages.forEachIndexed { index, page ->
+                val selected = index == current
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else Color.Transparent
+                        )
+                        .combinedClickable(
+                            onClick = { onSelect(index) },
+                            onLongClick = { onLongPress(index) }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        page.name,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
         }
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 1.dp,
-            modifier = Modifier.clickable(onClick = onAdd)
-        ) {
-            Icon(
-                Icons.Default.Add,
-                contentDescription = "Добавить экран",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(7.dp).size(16.dp)
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 1.dp,
-            modifier = Modifier.clickable(onClick = onAll)
-        ) {
-            Icon(
-                ScreensIcon,
-                contentDescription = "Все экраны",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(7.dp).size(16.dp)
-            )
-        }
+        Spacer(Modifier.width(4.dp))
+        PageIconButton(Icons.Default.Add, "Добавить экран", onClick = onAdd)
+        Spacer(Modifier.width(4.dp))
+        PageIconButton(ScreensIcon, "Все экраны", onClick = onAll)
+    }
+}
+
+@Composable
+private fun PageIconButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
