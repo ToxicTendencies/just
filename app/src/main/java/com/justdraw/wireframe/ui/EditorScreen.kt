@@ -8,7 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -52,12 +54,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -139,6 +143,21 @@ fun EditorScreen(vm: EditorViewModel) {
     var textEditId by remember { mutableStateOf<String?>(null) }
     var textInitial by remember { mutableStateOf("Текст") }
 
+    // Тап по холсту в режиме «Текст»: точка уже запомнена в vm (ui.textAt) — открываем диалог.
+    LaunchedEffect(ui.textAt) {
+        if (ui.textAt != null) {
+            textEditId = null
+            textInitial = "Текст"
+            textDialogOpen = true
+        }
+    }
+
+    fun openTextEditor(id: String, current: String) {
+        textEditId = id
+        textInitial = current.ifBlank { "Текст" }
+        textDialogOpen = true
+    }
+
     fun exitZen() {
         zen = false
         zenHidden = false
@@ -148,6 +167,11 @@ fun EditorScreen(vm: EditorViewModel) {
 
     BackHandler(enabled = zen) {
         if (zenHidden) zenHidden = false else exitZen()
+    }
+
+    // «Назад» в обычном режиме: сначала закрываем панель слоёв, затем выходим из группы.
+    BackHandler(enabled = !zen && !drawerState.isOpen && (layersOpen || ui.groupPath.isNotEmpty())) {
+        if (layersOpen) layersOpen = false else vm.exitGroupContext()
     }
 
     fun safeName(name: String): String =
@@ -261,7 +285,13 @@ fun EditorScreen(vm: EditorViewModel) {
                     ui = ui,
                     measurer = measurer,
                     modifier = Modifier.fillMaxSize(),
-                    onEdgeSwipe = if (zenHidden) ({ zenHidden = false }) else null
+                    onEdgeSwipe = if (zenHidden) ({ zenHidden = false }) else null,
+                    onEditText = { id ->
+                        val shape = ui.doc.page().shapes.firstOrNull { it.id == id }
+                        if (shape != null) openTextEditor(id, shape.text)
+                    },
+                    showGroupChip = !zenHidden,
+                    groupChipZen = true
                 )
                 ZenOverlay(
                     ui = ui,
@@ -287,11 +317,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     },
                     onDraw = { vm.setTool(Tool.DRAW) },
                     onSelect = { vm.setTool(Tool.SELECT) },
-                    onText = {
-                        textEditId = null
-                        textInitial = "Текст"
-                        textDialogOpen = true
-                    },
+                    onText = { vm.setTool(Tool.TEXT) },
                     onUndo = { vm.undo() },
                     onRedo = { vm.redo() },
                     onGroup = { vm.groupSelection() },
@@ -486,7 +512,16 @@ fun EditorScreen(vm: EditorViewModel) {
                             onLongPress = { pageMenuIndex = it }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        EditorCanvas(vm, ui, measurer, Modifier.weight(1f))
+                        EditorCanvas(
+                            vm = vm,
+                            ui = ui,
+                            measurer = measurer,
+                            modifier = Modifier.weight(1f),
+                            onEditText = { id ->
+                                val shape = ui.doc.page().shapes.firstOrNull { it.id == id }
+                                if (shape != null) openTextEditor(id, shape.text)
+                            }
+                        )
                     }
 
                     // Плавающий док инструментов (как в Figma) и контекстные действия выделения.
@@ -515,11 +550,7 @@ fun EditorScreen(vm: EditorViewModel) {
                             layersOpen = layersOpen,
                             onDraw = { vm.setTool(Tool.DRAW) },
                             onSelect = { vm.setTool(Tool.SELECT) },
-                            onText = {
-                                textEditId = null
-                                textInitial = "Текст"
-                                textDialogOpen = true
-                            },
+                            onText = { vm.setTool(Tool.TEXT) },
                             onBlocks = { showBlocks = true },
                             onLayers = { layersOpen = !layersOpen }
                         )
@@ -587,7 +618,10 @@ fun EditorScreen(vm: EditorViewModel) {
             title = if (editId == null) "Добавить текст" else "Изменить текст",
             label = "Текст",
             initial = textInitial,
-            onDismiss = { textDialogOpen = false },
+            onDismiss = {
+                textDialogOpen = false
+                if (textEditId == null) vm.clearTextAt()
+            },
             onConfirm = { value ->
                 if (editId == null) vm.addText(value) else vm.updateShapeText(editId, value)
                 textDialogOpen = false
@@ -798,7 +832,7 @@ private fun ZenOverlay(
                     ZenBtn(BlocksIcon, "Блоки", onClick = onBlocks)
                     ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW, onClick = onDraw)
                     ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT, onClick = onSelect)
-                    ZenBtn(TextIcon, "Текст", onClick = onText)
+                    ZenBtn(TextIcon, "Текст", active = ui.tool == Tool.TEXT, onClick = onText)
                     if (ui.canGroupSelection()) {
                         ZenBtn(GroupIcon, "Группировать", onClick = onGroup)
                     }
@@ -947,7 +981,7 @@ private fun EditorDock(
     ) {
         DockButton(PencilIcon, "Рисовать", tool == Tool.DRAW, onDraw)
         DockButton(CursorIcon, "Выбор", tool == Tool.SELECT, onSelect)
-        DockButton(TextIcon, "Текст", false, onText)
+        DockButton(TextIcon, "Текст", tool == Tool.TEXT, onText)
         Box(
             Modifier
                 .padding(horizontal = 2.dp)
@@ -1036,14 +1070,33 @@ private fun PagesRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val current = ui.doc.safePageIndex()
-        Row(
-            Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
+        val listState = rememberLazyListState()
+        LaunchedEffect(current, ui.doc.pages.size) {
+            if (ui.doc.pages.isEmpty()) return@LaunchedEffect
+            // Дожидаемся первой раскладки, чтобы не дёргать строку без нужды.
+            if (listState.layoutInfo.visibleItemsInfo.isEmpty()) withFrameNanos { }
+            val target = current.coerceIn(0, ui.doc.pages.lastIndex)
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
+            if (info == null) {
+                listState.animateScrollToItem(target)
+            } else {
+                val start = listState.layoutInfo.viewportStartOffset
+                val end = listState.layoutInfo.viewportEndOffset
+                val delta = when {
+                    info.offset < start -> info.offset - start
+                    info.offset + info.size > end -> info.offset + info.size - end
+                    else -> 0
+                }
+                if (delta != 0) listState.animateScrollBy(delta.toFloat())
+            }
+        }
+        LazyRow(
+            state = listState,
+            modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ui.doc.pages.forEachIndexed { index, page ->
+            itemsIndexed(ui.doc.pages, key = { _, page -> page.id }) { index, page ->
                 val selected = index == current
                 Box(
                     Modifier

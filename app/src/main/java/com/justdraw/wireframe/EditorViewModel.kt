@@ -65,7 +65,11 @@ data class EditorUi(
     val marquee: Rect? = null,
     val guides: List<Guide> = emptyList(),
     val canUndo: Boolean = false,
-    val canRedo: Boolean = false
+    val canRedo: Boolean = false,
+    /** Стек открытых групп (от внешней к внутренней) — для «хлебных крошек» над холстом. */
+    val groupPath: List<String> = emptyList(),
+    /** Точка (в мировых координатах), где пользователь тапнул для вставки текста. */
+    val textAt: Offset? = null
 ) {
     val selectionBounds: Bounds? get() = boundsOfShapes(selectedShapes())
 
@@ -205,7 +209,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 selection = emptySet(),
                 tool = Tool.DRAW,
                 marquee = null,
-                guides = emptyList()
+                guides = emptyList(),
+                groupPath = emptyList(),
+                textAt = null
             )
         }
         refreshFlags()
@@ -360,7 +366,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setTool(tool: Tool) {
         endLive()
         enteredGroups = emptyList()
-        _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList()) }
+        _ui.update { it.copy(tool = tool, marquee = null, guides = emptyList(), textAt = null) }
     }
 
     // ---------- сетка, колонки, холст ----------
@@ -498,16 +504,42 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         setTool(Tool.SELECT)
     }
 
+    /** Запомнить точку тапа (экранные координаты) для будущей вставки текста. */
+    fun requestTextAt(screen: Offset) {
+        _ui.update { it.copy(textAt = toWorld(screen)) }
+    }
+
+    fun clearTextAt() {
+        if (_ui.value.textAt != null) _ui.update { it.copy(textAt = null) }
+    }
+
+    /** Текстовый объект под точкой экрана (для двойного тапа — редактирование). */
+    fun textShapeAt(screen: Offset): Shape? {
+        val world = toWorld(screen)
+        return _ui.value.doc.page().shapes.lastOrNull {
+            it.kind == ShapeKind.TEXT && !it.hidden && !it.locked && it.hitTest(world.x, world.y, 8f)
+        }
+    }
+
     fun addText(text: String) {
         val st = _ui.value
         val page = st.doc.page()
-        val center = toWorld(Offset(st.canvasSize.width / 2f, st.canvasSize.height / 2f))
         val w = min(280f, page.w - 32f).coerceAtLeast(80f)
         val h = 40f
+        val at = st.textAt
+        val anchor = if (at != null) at else {
+            toWorld(Offset(st.canvasSize.width / 2f, st.canvasSize.height / 2f))
+        }
+        val x = if (at != null) {
+            at.x.coerceIn(8f, max(8f, page.w - w - 8f))
+        } else {
+            (anchor.x - w / 2f).coerceIn(8f, max(8f, page.w - w - 8f))
+        }
+        val y = (anchor.y - h / 2f).coerceIn(8f, max(8f, page.h - h - 8f))
         val shape = Shape(
             kind = ShapeKind.TEXT,
-            x = (center.x - w / 2f).coerceIn(8f, max(8f, page.w - w - 8f)),
-            y = (center.y - h / 2f).coerceIn(8f, max(8f, page.h - h - 8f)),
+            x = x,
+            y = y,
             w = w,
             h = h,
             fill = Palette.Ink,
@@ -515,6 +547,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             text = text.ifBlank { "Текст" },
             fontSize = 18f
         )
+        _ui.update { it.copy(textAt = null) }
         addShape(shape)
         setTool(Tool.SELECT)
     }
@@ -663,7 +696,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- выделение ----------
 
     /** Стек «входов» в группы двойным тапом (от внешней к внутренней, как в Figma). */
-    private var enteredGroups: List<String> = emptyList()
+    private var enteredGroups: List<String>
+        get() = _ui.value.groupPath
+        set(value) {
+            if (_ui.value.groupPath == value) return
+            _ui.update { it.copy(groupPath = value) }
+        }
+
+    fun hasGroupContext(): Boolean = _ui.value.groupPath.isNotEmpty()
+
+    /** Выйти из текущей группы на уровень выше (как Escape в Figma). */
+    fun exitGroupContext() {
+        val path = _ui.value.groupPath
+        if (path.isEmpty()) return
+        _ui.update { it.copy(groupPath = path.dropLast(1), selection = emptySet()) }
+    }
+
+    /** Выйти сразу на уровень [index] (0 — верхняя группа, -1 — наружу полностью). */
+    fun exitGroupTo(index: Int) {
+        val path = _ui.value.groupPath
+        if (path.isEmpty() || index >= path.lastIndex) return
+        val next = if (index < 0) emptyList() else path.take(index + 1)
+        _ui.update { it.copy(groupPath = next, selection = emptySet()) }
+    }
 
     /** Стартовая точка рамки выделения (иначе рамка «ползёт» при движении влево/вверх). */
     private var marqueeAnchor: Offset? = null
@@ -709,6 +764,31 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Точное выделение из панели слоёв: выбираем именно этот объект, не разворачивая
+     * всю группу, и запоминаем её контекст (дальнейшие тапы по холсту — внутри группы).
+     */
+    fun selectExact(id: String?) {
+        val page = _ui.value.doc.page()
+        val shape = id?.let { sid -> page.shapes.firstOrNull { it.id == sid } }
+        if (shape == null) {
+            _ui.update { it.copy(selection = emptySet()) }
+            return
+        }
+        _ui.update { it.copy(selection = setOf(shape.id), groupPath = groupChainOf(shape, page)) }
+    }
+
+    /** Мультивыбор из панели слоёв: добавляет/убирает ровно один объект. */
+    fun toggleSelectionExact(id: String) {
+        val page = _ui.value.doc.page()
+        val shape = page.shapes.firstOrNull { it.id == id } ?: return
+        _ui.update {
+            val next = it.selection.toMutableSet()
+            if (!next.remove(shape.id)) next.add(shape.id)
+            it.copy(selection = next)
+        }
+    }
+
+    /**
      * Двойной тап (как в Figma): спускаемся на один уровень внутрь группы.
      * Первый двойной тап входит в верхнюю группу и выбирает вложенную группу или объект,
      * следующий — входит во вложенную группу и т.д.
@@ -749,15 +829,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectGroup(groupId: String) {
         val page = _ui.value.doc.page()
-        val ids = groupDescendants(groupId, page)
-        _ui.update {
-            it.copy(selection = page.shapes.filter { s -> s.group != null && s.group in ids }.mapTo(HashSet()) { s -> s.id })
-        }
+        // Как и на холсте: выделяем видимые объекты группы (скрытые не попадают в рамку).
+        val visible = visibleGroupShapeIds(page, groupId)
+        val ids = visible.ifEmpty { groupShapeIds(page, groupId) }
+        _ui.update { it.copy(selection = ids) }
     }
 
     fun toggleGroupSelection(groupId: String) {
         val page = _ui.value.doc.page()
-        val ids = groupShapeIds(page, groupId)
+        val visible = visibleGroupShapeIds(page, groupId)
+        val ids = visible.ifEmpty { groupShapeIds(page, groupId) }
         _ui.update {
             val next = it.selection.toMutableSet()
             if (next.containsAll(ids)) next.removeAll(ids) else next.addAll(ids)
@@ -1164,6 +1245,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() {
         val ids = _ui.value.selection
         if (ids.isEmpty()) return
+        enteredGroups = emptyList()
         structural { doc ->
             doc.mapCurrentPage { page ->
                 pruneGroups(page.copy(shapes = page.shapes.filterNot { it.id in ids }))
@@ -1179,16 +1261,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val page = st.doc.page()
         val originals = page.shapes.filter { it.id in ids }
         if (originals.isEmpty()) return
-        val groupMap = HashMap<String, String>()
-        for (s in originals) {
-            s.group?.let { groupMap.getOrPut(it) { newId() } }
-        }
-        val newGroups = groupMap.map { (oldId, newId) ->
-            val src = page.groups.firstOrNull { it.id == oldId }
+        // Группа целиком → создаём новую группу-соседку с тем же родителем.
+        // Отдельные объекты (в т.ч. внутри группы) → копии остаются в своей группе.
+        val srcGroupId = st.selectedGroup
+        val newGroup = srcGroupId?.let { gid ->
+            val src = page.groups.firstOrNull { it.id == gid }
             GroupInfo(
-                id = newId,
+                id = newId(),
                 name = src?.name ?: "Группа",
-                parent = src?.parent?.takeIf { it in groupMap }?.let { groupMap[it] },
+                parent = src?.parent,
                 collapsed = src?.collapsed ?: false
             )
         }
@@ -1197,11 +1278,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 id = newId(),
                 x = shape.x + 12f,
                 y = shape.y + 12f,
-                group = shape.group?.let { groupMap[it] }
+                group = newGroup?.id ?: shape.group
             )
         }
         structural { doc ->
-            doc.mapCurrentPage { it.copy(shapes = it.shapes + copies, groups = it.groups + newGroups) }
+            doc.mapCurrentPage {
+                it.copy(
+                    shapes = it.shapes + copies,
+                    groups = if (newGroup != null) it.groups + newGroup else it.groups
+                )
+            }
         }
         _ui.update { it.copy(selection = copies.mapTo(HashSet()) { it.id }) }
     }
@@ -1505,7 +1591,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 doc = it.doc.copy(currentPage = index),
                 selection = emptySet(),
                 marquee = null,
-                guides = emptyList()
+                guides = emptyList(),
+                groupPath = emptyList(),
+                textAt = null
             )
         }
         scheduleSave()
@@ -1559,7 +1647,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     selection = emptySet(),
                     tool = Tool.DRAW,
                     marquee = null,
-                    guides = emptyList()
+                    guides = emptyList(),
+                    groupPath = emptyList(),
+                    textAt = null
                 )
             }
             refreshFlags()

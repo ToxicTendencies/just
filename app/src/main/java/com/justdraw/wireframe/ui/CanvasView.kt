@@ -2,21 +2,29 @@ package com.justdraw.wireframe.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -30,7 +38,10 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
 import com.justdraw.wireframe.model.Palette
@@ -45,8 +56,12 @@ fun EditorCanvas(
     ui: EditorUi,
     measurer: TextMeasurer,
     modifier: Modifier = Modifier,
-    onEdgeSwipe: (() -> Unit)? = null
+    onEdgeSwipe: (() -> Unit)? = null,
+    onEditText: ((String) -> Unit)? = null,
+    showGroupChip: Boolean = true,
+    groupChipZen: Boolean = false
 ) {
+    val editTextState = rememberUpdatedState(onEditText)
     var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -99,17 +114,25 @@ fun EditorCanvas(
                         var lastSpread = 0f
 
                         val now = System.currentTimeMillis()
-                        val doubleTap = lastWasTap && now - lastTapAt < 400L &&
+                        val doubleTap = tool != Tool.TEXT && lastWasTap && now - lastTapAt < 400L &&
                             (down.position - lastTapPos).getDistance() < 70f
                         lastTapAt = now
                         lastTapPos = down.position
 
                         var doubleTapGesture = false
+                        var editTextId: String? = null
                         if (doubleTap) {
-                            // Двойной тап — вход в группу на уровень глубже (как в Figma).
-                            doubleTapGesture = true
-                            if (tool != Tool.SELECT) vm.setTool(Tool.SELECT)
-                            vm.enterGroupAt(down.position)
+                            val textShape = if (tool == Tool.SELECT) vm.textShapeAt(down.position) else null
+                            if (textShape != null) {
+                                // Двойной тап по тексту — редактирование (как в Figma).
+                                doubleTapGesture = true
+                                editTextId = textShape.id
+                            } else {
+                                // Двойной тап — вход в группу на уровень глубже (как в Figma).
+                                doubleTapGesture = true
+                                if (tool != Tool.SELECT) vm.setTool(Tool.SELECT)
+                                vm.enterGroupAt(down.position)
+                            }
                         } else if (tool == Tool.SELECT) {
                             marquee = vm.beginSelectDrag(down.position)
                         } else {
@@ -176,13 +199,17 @@ fun EditorCanvas(
                             if (!multi) vm.endMarquee()
                         } else if (doubleTapGesture) {
                             preview = emptyList()
+                            editTextId?.let { id -> editTextState.value?.invoke(id) }
+                        } else if (tool == Tool.TEXT) {
+                            preview = emptyList()
+                            if (!multi && !moved) vm.requestTextAt(down.position)
                         } else if (tool == Tool.DRAW) {
                             preview = emptyList()
                             if (!multi) vm.finishStroke(pts.toList())
                         } else {
                             vm.endSelectDrag()
                         }
-                        lastWasTap = !multi && !moved && !doubleTapGesture
+                        lastWasTap = !multi && !moved && !doubleTapGesture && tool != Tool.TEXT
                     }
                 }
         ) {
@@ -350,11 +377,95 @@ fun EditorCanvas(
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Text(
-                    text = if (ui.tool == Tool.DRAW) "Рисуйте пальцем — фигуры распознаются" else "Выберите фигуру на холсте",
+                    text = when (ui.tool) {
+                        Tool.DRAW -> "Рисуйте пальцем — фигуры распознаются"
+                        Tool.TEXT -> "Тапните по холсту, чтобы поставить текст"
+                        Tool.SELECT -> "Выберите фигуру на холсте"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        if (showGroupChip && ui.groupPath.isNotEmpty()) {
+            GroupPathChip(
+                ui = ui,
+                onExitTo = { index -> vm.exitGroupTo(index) },
+                modifier = if (groupChipZen) {
+                    // В zen сверху слева/справа кнопки, снизу — панель слоёв: чип по центру верхней полосы.
+                    Modifier.align(Alignment.TopCenter).padding(start = 100.dp, top = 4.dp)
+                } else {
+                    Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 10.dp)
+                }
+            )
+        }
+    }
+}
+
+/** Плашка «Группа 2 › Группа 1» над холстом: видно, что вы внутри группы, и можно выйти. */
+@Composable
+private fun GroupPathChip(
+    ui: EditorUi,
+    onExitTo: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val page = ui.doc.page()
+    val crumbs = ui.groupPath.map { id -> page.groups.firstOrNull { it.id == id }?.name ?: "Группа" }
+    if (crumbs.isEmpty()) return
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier
+            .widthIn(max = 150.dp)
+            .shadow(4.dp, shape)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), shape)
+            .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            crumbs.forEachIndexed { index, name ->
+                val last = index == crumbs.lastIndex
+                if (index > 0) {
+                    Text(
+                        "›",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                }
+                Text(
+                    text = name,
+                    fontSize = 12.sp,
+                    fontWeight = if (last) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !last) { onExitTo(index) }
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable { onExitTo(-1) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                CloseIcon,
+                contentDescription = "Выйти из группы",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
         }
     }
 }

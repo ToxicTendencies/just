@@ -652,7 +652,7 @@ fun LayersSheet(
                             val members = shapesOfGroup(page, g.id)
                             val hidden = members.isNotEmpty() && members.all { it.hidden }
                             val locked = members.isNotEmpty() && members.all { it.locked }
-                            val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                            val selected = members.any { !it.hidden } && members.all { it.hidden || it.id in ui.selection }
                             val hasChildren = page.groups.any { it.parent == g.id } || page.shapes.any { it.group == g.id }
                             GroupRow(
                                 group = g,
@@ -679,7 +679,7 @@ fun LayersSheet(
                                 selected = shape.id in ui.selection,
                                 canMoveUp = page.shapes.lastOrNull()?.id != shape.id,
                                 canMoveDown = page.shapes.firstOrNull()?.id != shape.id,
-                                onSelect = { if (multi) vm.toggleSelection(shape.id) else vm.select(shape.id) },
+                                onSelect = { if (multi) vm.toggleSelectionExact(shape.id) else vm.selectExact(shape.id) },
                                 onHidden = { vm.setHidden(shape.id, !shape.hidden) },
                                 onLocked = { vm.setLocked(shape.id, !shape.locked) },
                                 onUp = { vm.moveShape(shape.id, 1) },
@@ -796,7 +796,7 @@ fun ZenLayersPanel(
                         val members = shapesOfGroup(page, g.id)
                         val hidden = members.isNotEmpty() && members.all { it.hidden }
                         val locked = members.isNotEmpty() && members.all { it.locked }
-                        val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                        val selected = members.any { !it.hidden } && members.all { it.hidden || it.id in ui.selection }
                         val hasChildren = page.groups.any { it.parent == g.id } || page.shapes.any { it.group == g.id }
                         GroupRow(
                             group = g,
@@ -823,7 +823,7 @@ fun ZenLayersPanel(
                             selected = s.id in ui.selection,
                             canMoveUp = page.shapes.lastOrNull()?.id != s.id,
                             canMoveDown = page.shapes.firstOrNull()?.id != s.id,
-                            onSelect = { if (multi) vm.toggleSelection(s.id) else vm.select(s.id) },
+                            onSelect = { if (multi) vm.toggleSelectionExact(s.id) else vm.selectExact(s.id) },
                             onHidden = { vm.setHidden(s.id, !s.hidden) },
                             onLocked = { vm.setLocked(s.id, !s.locked) },
                             onUp = { vm.moveShape(s.id, 1) },
@@ -840,7 +840,7 @@ fun ZenLayersPanel(
                         val members = shapesOfGroup(page, g.id)
                         val hidden = members.isNotEmpty() && members.all { it.hidden }
                         val locked = members.isNotEmpty() && members.all { it.locked }
-                        val selected = members.isNotEmpty() && members.all { it.id in ui.selection }
+                        val selected = members.any { !it.hidden } && members.all { it.hidden || it.id in ui.selection }
                         CompactLayerRow(
                             label = g.name,
                             depth = item.depth,
@@ -861,7 +861,7 @@ fun ZenLayersPanel(
                             hidden = s.hidden,
                             locked = s.locked,
                             isGroup = false,
-                            onSelect = { vm.select(s.id) },
+                            onSelect = { vm.selectExact(s.id) },
                             onHidden = { vm.setHidden(s.id, !s.hidden) },
                             onLocked = { vm.setLocked(s.id, !s.locked) }
                         )
@@ -955,12 +955,12 @@ private fun CompactLayerIcon(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(26.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(30.dp)) {
         Icon(
             icon,
             contentDescription = description,
             tint = tint,
-            modifier = Modifier.size(15.dp)
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -1107,12 +1107,12 @@ private fun LayerIcon(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(34.dp)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
         Icon(
             icon,
             contentDescription = description,
             tint = if (enabled) tint else tint.copy(alpha = 0.3f),
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(20.dp)
         )
     }
 }

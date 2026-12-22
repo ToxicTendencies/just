@@ -10,7 +10,7 @@ import kotlin.math.min
 
 fun newId(): String = UUID.randomUUID().toString()
 
-enum class Tool { DRAW, SELECT }
+enum class Tool { DRAW, SELECT, TEXT }
 
 enum class Handle { MOVE, TL, T, TR, R, BR, B, BL, L, RADIUS }
 
