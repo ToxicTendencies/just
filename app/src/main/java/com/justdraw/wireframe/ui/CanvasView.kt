@@ -40,6 +40,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
@@ -59,7 +60,9 @@ fun EditorCanvas(
     onEdgeSwipe: (() -> Unit)? = null,
     onEditText: ((String) -> Unit)? = null,
     showGroupChip: Boolean = true,
-    groupChipZen: Boolean = false
+    groupChipZen: Boolean = false,
+    /** Дополнительный отступ сверху для плашек, когда холст идёт под верхнюю полосу интерфейса. */
+    topOverlayPad: Dp = 0.dp
 ) {
     val editTextState = rememberUpdatedState(onEditText)
     var preview by remember { mutableStateOf<List<Offset>>(emptyList()) }
@@ -368,7 +371,7 @@ fun EditorCanvas(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
+                    .padding(top = 12.dp + topOverlayPad)
                     .shadow(1.dp, RoundedCornerShape(50))
                     .background(
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -396,7 +399,7 @@ fun EditorCanvas(
                     // В zen сверху слева/справа кнопки, снизу — панель слоёв: чип по центру верхней полосы.
                     Modifier.align(Alignment.TopCenter).padding(start = 100.dp, top = 4.dp)
                 } else {
-                    Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 10.dp)
+                    Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 10.dp + topOverlayPad)
                 }
             )
         }

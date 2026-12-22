@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,13 +45,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
@@ -69,7 +68,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +133,9 @@ fun EditorScreen(vm: EditorViewModel) {
     var zenHidden by remember { mutableStateOf(false) }
     var zenLayersOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    // Высота верхней полосы (управление + строка экранов): холст начинается под ней.
+    var topStripH by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
     var renameProjectDialog by remember { mutableStateOf(false) }
     var renamePageIndex by remember { mutableStateOf<Int?>(null) }
     var pageMenuIndex by remember { mutableStateOf<Int?>(null) }
@@ -362,14 +366,38 @@ fun EditorScreen(vm: EditorViewModel) {
                 }
             }
         } else {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbar) },
-                topBar = {
+            Box(Modifier.fillMaxSize()) {
+                // Холст на весь экран, как в zen: при «обрезке по холсту» начинается под верхней полосой.
+                EditorCanvas(
+                    vm = vm,
+                    ui = ui,
+                    measurer = measurer,
+                    modifier = if (ui.clipCanvas) {
+                        Modifier.fillMaxSize().padding(top = topStripH)
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
+                    onEditText = { id ->
+                        val shape = ui.doc.page().shapes.firstOrNull { it.id == id }
+                        if (shape != null) openTextEditor(id, shape.text)
+                    },
+                    topOverlayPad = if (ui.clipCanvas) 0.dp else topStripH
+                )
+
+                // Верхняя полоса поверх холста: управление слева, под ней — строка экранов.
+                Column(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .onGloballyPositioned { coords ->
+                            topStripH = with(density) { coords.size.height.toDp() }
+                        }
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.background)
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -401,8 +429,6 @@ fun EditorScreen(vm: EditorViewModel) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TopBarButton(UndoIcon, "Отменить", enabled = ui.canUndo) { vm.undo() }
-                        TopBarButton(RedoIcon, "Повторить", enabled = ui.canRedo) { vm.redo() }
                         TopBarButton(FullscreenIcon, "Полный экран") {
                             layersOpen = false
                             zen = true
@@ -500,79 +526,93 @@ fun EditorScreen(vm: EditorViewModel) {
                             }
                         }
                     }
+                    PagesRow(
+                        ui = ui,
+                        onSelect = { vm.selectPage(it) },
+                        onAdd = { vm.addPage() },
+                        onAll = { showOverview = true },
+                        onLongPress = { pageMenuIndex = it }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-            ) { padding ->
-                Box(Modifier.fillMaxSize().padding(padding)) {
-                    Column(Modifier.fillMaxSize()) {
-                        PagesRow(
-                            ui = ui,
-                            onSelect = { vm.selectPage(it) },
-                            onAdd = { vm.addPage() },
-                            onAll = { showOverview = true },
-                            onLongPress = { pageMenuIndex = it }
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        EditorCanvas(
-                            vm = vm,
-                            ui = ui,
-                            measurer = measurer,
-                            modifier = Modifier.weight(1f),
-                            onEditText = { id ->
-                                val shape = ui.doc.page().shapes.firstOrNull { it.id == id }
-                                if (shape != null) openTextEditor(id, shape.text)
-                            }
-                        )
-                    }
 
-                    // Плавающий док инструментов (как в Figma) и контекстные действия выделения.
-                    Column(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (ui.selection.isNotEmpty()) {
-                            SelectionBar(
-                                canGroup = ui.canGroupSelection(),
-                                canUngroup = ui.selectedGroup != null,
-                                onProps = { showProps = true },
-                                onDuplicate = { vm.duplicateSelected() },
-                                onForward = { vm.bringForward() },
-                                onBackward = { vm.sendBackward() },
-                                onGroup = { vm.groupSelection() },
-                                onUngroup = { vm.ungroupSelection() },
-                                onDelete = { vm.deleteSelected() }
-                            )
-                            Spacer(Modifier.height(8.dp))
+                // Левая колонка — как в zen: инструменты сверху, отмена/повтор ниже.
+                Column(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .padding(start = 8.dp, top = topStripH + 8.dp, bottom = 24.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ZenBtn(BlocksIcon, "Блоки") {
+                            showBlocks = true
+                            showProps = false
                         }
-                        EditorDock(
-                            tool = ui.tool,
-                            layersOpen = layersOpen,
-                            onDraw = { vm.setTool(Tool.DRAW) },
-                            onSelect = { vm.setTool(Tool.SELECT) },
-                            onText = { vm.setTool(Tool.TEXT) },
-                            onBlocks = { showBlocks = true },
-                            onLayers = { layersOpen = !layersOpen }
-                        )
+                        ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW) {
+                            vm.setTool(Tool.DRAW)
+                        }
+                        ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT) {
+                            vm.setTool(Tool.SELECT)
+                        }
+                        ZenBtn(TextIcon, "Текст", active = ui.tool == Tool.TEXT) {
+                            vm.setTool(Tool.TEXT)
+                        }
+                        if (ui.canGroupSelection()) {
+                            ZenBtn(GroupIcon, "Группировать") { vm.groupSelection() }
+                        }
+                        if (ui.selectedGroup != null) {
+                            ZenBtn(UngroupIcon, "Разгруппировать") { vm.ungroupSelection() }
+                        }
                     }
+                    Spacer(Modifier.weight(1f))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ZenBtn(UndoIcon, "Отменить", enabled = ui.canUndo) { vm.undo() }
+                        ZenBtn(RedoIcon, "Повторить", enabled = ui.canRedo) { vm.redo() }
+                    }
+                    Spacer(Modifier.weight(1.4f))
+                }
 
-                    // Боковая панель слоёв (как в Figma/Illustrator), а не нижняя шторка.
-                    if (layersOpen) {
-                        ZenLayersPanel(
-                            vm = vm,
-                            ui = ui,
-                            expanded = true,
-                            onExpand = {},
-                            onCollapse = { layersOpen = false },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(
-                                    top = 44.dp,
-                                    bottom = if (ui.selection.isNotEmpty()) 152.dp else 88.dp
-                                )
+                // Контекстные действия выделения — как в zen, над нижним краем.
+                if (!layersOpen && ui.selection.isNotEmpty()) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)) {
+                        SelectionBar(
+                            canGroup = ui.canGroupSelection(),
+                            canUngroup = ui.selectedGroup != null,
+                            onProps = { showProps = true },
+                            onDuplicate = { vm.duplicateSelected() },
+                            onForward = { vm.bringForward() },
+                            onBackward = { vm.sendBackward() },
+                            onGroup = { vm.groupSelection() },
+                            onUngroup = { vm.ungroupSelection() },
+                            onDelete = { vm.deleteSelected() }
                         )
                     }
                 }
+
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
+                    SnackbarHost(snackbar)
+                }
+
+                // Слои справа — та же полоса/панель, что в zen (заголовок разворачивает и сворачивает).
+                ZenLayersPanel(
+                    vm = vm,
+                    ui = ui,
+                    expanded = layersOpen,
+                    onExpand = { layersOpen = true },
+                    onCollapse = { layersOpen = false },
+                    modifier = if (layersOpen) {
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(
+                                top = topStripH + 8.dp,
+                                bottom = if (ui.selection.isNotEmpty()) 80.dp else 8.dp
+                            )
+                    } else {
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = topStripH + 8.dp, end = 8.dp)
+                    }
+                )
             }
         }
     }
@@ -751,7 +791,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         "Тап по фигуре сразу включает «Выбор». Двойной тап и протяжка по пустому месту — рамка выделения. " +
                         "Двумя пальцами — масштаб и сдвиг холста. " +
                         "При перетаскивании появляются красные направляющие по другим объектам. " +
-                        "Снизу — плавающий док инструментов, а над ним при выделении — быстрые действия: свойства, дублирование, порядок, группа и удаление. " +
+                        "Слева — инструменты и отмена/повтор, сверху — управление и строка экранов, справа — слои; " +
+                        "при выделении снизу появляются быстрые действия: свойства, дублирование, порядок, группа и удаление. " +
                         "Слои и группы вложены друг в друга, как в Figma, и открываются боковой панелью справа. " +
                         "«Все экраны» — обзор, копирование и вставка экранов. " +
                         "Всё сохраняется на устройстве автоматически."
@@ -956,71 +997,6 @@ private fun BarDivider() {
             .height(24.dp)
             .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
     )
-}
-
-/** Плавающий нижний док инструментов (как в Figma). */
-@Composable
-private fun EditorDock(
-    tool: Tool,
-    layersOpen: Boolean,
-    onDraw: () -> Unit,
-    onSelect: () -> Unit,
-    onText: () -> Unit,
-    onBlocks: () -> Unit,
-    onLayers: () -> Unit
-) {
-    Row(
-        Modifier
-            .shadow(12.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        DockButton(PencilIcon, "Рисовать", tool == Tool.DRAW, onDraw)
-        DockButton(CursorIcon, "Выбор", tool == Tool.SELECT, onSelect)
-        DockButton(TextIcon, "Текст", tool == Tool.TEXT, onText)
-        Box(
-            Modifier
-                .padding(horizontal = 2.dp)
-                .width(1.dp)
-                .height(28.dp)
-                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-        )
-        DockButton(BlocksIcon, "Блоки", false, onBlocks)
-        DockButton(LayersIcon, "Слои", layersOpen, onLayers)
-    }
-}
-
-@Composable
-private fun DockButton(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    val fg = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
-        Modifier
-            .width(54.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(
-            label,
-            fontSize = 10.sp,
-            maxLines = 1,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = fg
-        )
-    }
 }
 
 @Composable

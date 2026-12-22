@@ -44,34 +44,36 @@ fun DrawScope.drawPageContent(
     val background = Color(pageColor)
     drawRect(background, Offset.Zero, Size(page.w, page.h))
     val dark = background.luminance() < 0.4f
-    if (grid) drawGrid(page, gridSize, dark)
-    if (columns > 0) drawColumns(page, columns, margin, gutter, dark)
     for (shape in page.shapes) {
         if (!shape.hidden) drawShape(shape, measurer)
     }
+    // Сетка и колонки — поверх контента, как layout grids в Figma.
+    if (grid) drawGrid(page, gridSize, dark)
+    if (columns > 0) drawColumns(page, columns, margin, gutter)
 }
 
 private fun DrawScope.drawGrid(page: Page, gridSize: Float, dark: Boolean) {
     val step = if (gridSize.isFinite()) gridSize.coerceIn(2f, 64f) else 8f
-    val minor = if (dark) Color(0x14FFFFFF) else Color(0x0A000000)
-    val major = if (dark) Color(0x24FFFFFF) else Color(0x12000000)
+    // Линии поверх контента должны оставаться видимыми на любой заливке.
+    val minor = if (dark) Color(0x28FFFFFF) else Color(0x24000000)
+    val major = if (dark) Color(0x40FFFFFF) else Color(0x38000000)
     var i = 0
     var x = 0f
     while (x <= page.w + 0.1f) {
-        drawLine(if (i % 5 == 0) major else minor, Offset(x, 0f), Offset(x, page.h), strokeWidth = 0.6f)
+        drawLine(if (i % 5 == 0) major else minor, Offset(x, 0f), Offset(x, page.h), strokeWidth = 0.7f)
         i++
         x += step
     }
     i = 0
     var y = 0f
     while (y <= page.h + 0.1f) {
-        drawLine(if (i % 5 == 0) major else minor, Offset(0f, y), Offset(page.w, y), strokeWidth = 0.6f)
+        drawLine(if (i % 5 == 0) major else minor, Offset(0f, y), Offset(page.w, y), strokeWidth = 0.7f)
         i++
         y += step
     }
 }
 
-private fun DrawScope.drawColumns(page: Page, count: Int, margin: Float, gutter: Float, dark: Boolean) {
+private fun DrawScope.drawColumns(page: Page, count: Int, margin: Float, gutter: Float) {
     val n = count.coerceIn(1, 24)
     val left = margin.coerceIn(0f, page.w / 2f)
     val right = (page.w - margin).coerceAtLeast(left)
@@ -79,8 +81,9 @@ private fun DrawScope.drawColumns(page: Page, count: Int, margin: Float, gutter:
     val total = right - left
     val colW = (total - gap * (n - 1)) / n
     if (colW <= 0.5f) return
-    val fill = if (dark) Color(0x1FFFFFFF) else Color(0x124F46E5)
-    val line = if (dark) Color(0x40FFFFFF) else Color(0x2E4F46E5)
+    // Как в Figma: полупрозрачные красно-оранжевые полосы поверх контента.
+    val fill = Color(0x1AF24E1E)
+    val line = Color(0x59F24E1E)
     for (c in 0 until n) {
         val x = left + c * (colW + gap)
         drawRect(fill, Offset(x, 0f), Size(colW, page.h))

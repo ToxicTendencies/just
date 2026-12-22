@@ -60,6 +60,8 @@ data class EditorUi(
     val grid: Boolean = true,
     val snap: Boolean = true,
     val freehand: Boolean = false,
+    /** Обрезать область холста по панелям интерфейса (чтобы контент не заходил под строку экранов). */
+    val clipCanvas: Boolean = true,
     val customColors: List<Int> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val marquee: Rect? = null,
@@ -152,6 +154,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             grid = prefs.getBoolean("grid", true),
             snap = prefs.getBoolean("snap", true),
             freehand = prefs.getBoolean("freehand", false),
+            clipCanvas = prefs.getBoolean("clipCanvas", true),
             customColors = readColors(prefs.getString(KEY_COLORS, null)),
             themeMode = readTheme(prefs.getString(KEY_THEME, null))
         )
@@ -356,6 +359,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setFreehand(value: Boolean) {
         prefs.edit().putBoolean("freehand", value).apply()
         _ui.update { it.copy(freehand = value) }
+    }
+
+    fun setClipCanvas(value: Boolean) {
+        prefs.edit().putBoolean("clipCanvas", value).apply()
+        _ui.update { it.copy(clipCanvas = value) }
     }
 
     fun setThemeMode(mode: ThemeMode) {

@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +78,7 @@ import com.justdraw.wireframe.model.makeShape
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1128,11 +1130,17 @@ private fun layerLabel(s: Shape): String {
 private data class PagePreset(val label: String, val w: Float, val h: Float)
 
 private val PagePresets = listOf(
+    PagePreset("iPhone SE 375×667", 375f, 667f),
     PagePreset("iPhone 390×844", 390f, 844f),
+    PagePreset("iPhone Max 430×932", 430f, 932f),
     PagePreset("Android 360×800", 360f, 800f),
     PagePreset("Pixel 412×915", 412f, 915f),
     PagePreset("Планшет 768×1024", 768f, 1024f),
-    PagePreset("Квадрат 600×600", 600f, 600f)
+    PagePreset("Планшет 820×1180", 820f, 1180f),
+    PagePreset("Ноутбук 1280×800", 1280f, 800f),
+    PagePreset("Десктоп 1440×900", 1440f, 900f),
+    PagePreset("Квадрат 600×600", 600f, 600f),
+    PagePreset("Баннер 1080×1080", 1080f, 1080f)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1168,6 +1176,18 @@ fun CanvasSettingsSheet(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Размер текущего устройства (в dp) — вайрфрейм 1:1 с реальным экраном.
+                val dm = LocalContext.current.resources.displayMetrics
+                val devW = (dm.widthPixels / dm.density).roundToInt()
+                val devH = (dm.heightPixels / dm.density).roundToInt()
+                SmallChip(
+                    "Моё устройство $devW×$devH",
+                    abs(page.w - devW) < 0.5f && abs(page.h - devH) < 0.5f
+                ) {
+                    widthText = fmtNumber(devW.toFloat())
+                    heightText = fmtNumber(devH.toFloat())
+                    vm.setPageSize(devW.toFloat(), devH.toFloat())
+                }
                 for (preset in PagePresets) {
                     val active = abs(page.w - preset.w) < 0.5f && abs(page.h - preset.h) < 0.5f
                     SmallChip(preset.label, active) {
@@ -1209,6 +1229,19 @@ fun CanvasSettingsSheet(
                 enabled = widthText.replace(',', '.').toFloatOrNull() != null &&
                     heightText.replace(',', '.').toFloatOrNull() != null
             ) { Text("Применить размер") }
+
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Обрезать по холсту", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Холст не заходит под панели интерфейса",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = ui.clipCanvas, onCheckedChange = { vm.setClipCanvas(it) })
+            }
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
