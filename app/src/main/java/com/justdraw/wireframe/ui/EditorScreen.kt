@@ -85,7 +85,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
+import com.justdraw.wireframe.RecogMode
 import com.justdraw.wireframe.ThemeMode
+import com.justdraw.wireframe.chipLabel
+import com.justdraw.wireframe.title
 import com.justdraw.wireframe.model.Palette
 import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
@@ -152,6 +155,7 @@ fun EditorScreen(vm: EditorViewModel) {
     var aboutDialog by remember { mutableStateOf(false) }
     var showOnboarding by remember { mutableStateOf(false) }
     var templatePickerOpen by remember { mutableStateOf(false) }
+    var framesMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.loaded) {
         if (ui.loaded) {
@@ -282,6 +286,29 @@ fun EditorScreen(vm: EditorViewModel) {
         }
     }
 
+    if (framesMode) {
+        BackHandler(enabled = true) { framesMode = false }
+        FramesScreen(
+            vm = vm,
+            ui = ui,
+            measurer = measurer,
+            onClose = { framesMode = false },
+            onOpen = { idx ->
+                framesMode = false
+                vm.selectPage(idx)
+                vm.fitToScreen()
+            },
+            onOpenFullscreen = { idx ->
+                framesMode = false
+                vm.selectPage(idx)
+                zen = true
+                zenHidden = false
+                vm.fitToScreen(1f)
+            }
+        )
+        return
+    }
+
     if (showOverview) {
         PagesOverview(
             vm = vm,
@@ -355,7 +382,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     onRedo = { vm.redo() },
                     onGroup = { vm.groupSelection() },
                     onUngroup = { vm.ungroupSelection() },
-                    onToggleFreehand = { vm.setFreehand(!ui.freehand) },
+                    onCycleRecog = { vm.cycleRecogMode() },
                     onHide = {
                         zenHidden = true
                         zenLayersOpen = false
@@ -493,6 +520,10 @@ fun EditorScreen(vm: EditorViewModel) {
                         Box {
                             TopBarButton(Icons.Default.MoreVert, "Ещё") { menuOpen = true }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                MenuItem("Холст с фреймами") {
+                                    menuOpen = false
+                                    framesMode = true
+                                }
                                 MenuItem("Все экраны…") {
                                     menuOpen = false
                                     showOverview = true
@@ -539,8 +570,16 @@ fun EditorScreen(vm: EditorViewModel) {
                                     vm.setSnap(!ui.snap)
                                     menuOpen = false
                                 }
-                                MenuCheckItem("Рисовать от руки", ui.freehand) {
-                                    vm.setFreehand(!ui.freehand)
+                                MenuCheckItem("Распознавать (смешанный)", ui.recogMode == RecogMode.MIXED) {
+                                    vm.setRecogMode(RecogMode.MIXED)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Только примитивы", ui.recogMode == RecogMode.PRIMITIVES) {
+                                    vm.setRecogMode(RecogMode.PRIMITIVES)
+                                    menuOpen = false
+                                }
+                                MenuCheckItem("Только от руки", ui.recogMode == RecogMode.FREEHAND) {
+                                    vm.setRecogMode(RecogMode.FREEHAND)
                                     menuOpen = false
                                 }
                                 HorizontalDivider()
@@ -613,9 +652,9 @@ fun EditorScreen(vm: EditorViewModel) {
 
                         if (ui.tool == Tool.DRAW) {
                             ModeChip(
-                                text = if (ui.freehand) "От руки" else "Распозн.",
-                                active = ui.freehand,
-                                onClick = { vm.setFreehand(!ui.freehand) }
+                                text = ui.recogMode.chipLabel(),
+                                active = ui.recogMode != RecogMode.MIXED,
+                                onClick = { vm.cycleRecogMode() }
                             )
                         }
                         if (ui.canGroupSelection()) {
@@ -920,6 +959,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         "при выделении снизу появляются быстрые действия: свойства, дублирование, порядок, группа и удаление. " +
                         "Слои и группы вложены друг в друга, как в Figma, и открываются боковой панелью справа. " +
                         "«Все экраны» — обзор, копирование и вставка экранов. " +
+                        "«Холст с фреймами» — бесконечное полотно, где все экраны можно перетаскивать, " +
+                        "зумить двумя пальцами и открывать двойным тапом (или во весь экран). " +
                         "Всё сохраняется на устройстве автоматически."
                 )
             },
@@ -952,7 +993,7 @@ private fun ZenOverlay(
     onRedo: () -> Unit,
     onGroup: () -> Unit,
     onUngroup: () -> Unit,
-    onToggleFreehand: () -> Unit,
+    onCycleRecog: () -> Unit,
     onHide: () -> Unit
 ) {
     Box(Modifier.fillMaxSize()) {
@@ -1003,9 +1044,9 @@ private fun ZenOverlay(
 
                     if (ui.tool == Tool.DRAW) {
                         ModeChip(
-                            text = if (ui.freehand) "От руки" else "Распозн.",
-                            active = ui.freehand,
-                            onClick = onToggleFreehand
+                            text = ui.recogMode.chipLabel(),
+                            active = ui.recogMode != RecogMode.MIXED,
+                            onClick = onCycleRecog
                         )
                     }
                     if (ui.canGroupSelection()) {

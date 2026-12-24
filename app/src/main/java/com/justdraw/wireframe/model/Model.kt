@@ -126,8 +126,59 @@ data class Page(
     val w: Float = 390f,
     val h: Float = 844f,
     val shapes: List<Shape> = emptyList(),
-    val groups: List<GroupInfo> = emptyList()
+    val groups: List<GroupInfo> = emptyList(),
+    /** Позиция фрейма на бесконечном холсте (null — авто-раскладка по индексу). */
+    val frameX: Float? = null,
+    val frameY: Float? = null
 )
+
+const val FRAME_GAP = 120f
+const val FRAME_COL_W = 520f
+const val FRAME_ROW_H = 980f
+
+fun Page.framePos(index: Int): Offset =
+    Offset(frameX ?: ((index % 3) * FRAME_COL_W), frameY ?: ((index / 3) * FRAME_ROW_H))
+
+fun Document.frameBounds(): Bounds? {
+    if (pages.isEmpty()) return null
+    var l = Float.MAX_VALUE
+    var t = Float.MAX_VALUE
+    var r = -Float.MAX_VALUE
+    var b = -Float.MAX_VALUE
+    pages.forEachIndexed { i, p ->
+        val pos = p.framePos(i)
+        l = min(l, pos.x)
+        t = min(t, pos.y)
+        r = max(r, pos.x + p.w)
+        b = max(b, pos.y + p.h)
+    }
+    return Bounds(l, t, r, b)
+}
+
+/** Позиция для нового фрейма: справа от крайнего правого фрейма. */
+fun Document.nextFramePos(): Offset {
+    if (pages.isEmpty()) return Offset.Zero
+    var maxRight = -Float.MAX_VALUE
+    var lastY = 0f
+    pages.forEachIndexed { i, p ->
+        val pos = p.framePos(i)
+        maxRight = max(maxRight, pos.x + p.w)
+        if (i == pages.lastIndex) lastY = pos.y
+    }
+    return Offset(maxRight + FRAME_GAP, lastY)
+}
+
+/** Найти фрейм под точкой мировых координат (сверху вниз). */
+fun Document.frameAt(worldX: Float, worldY: Float, tol: Float = 0f): Int? {
+    for (i in pages.indices.reversed()) {
+        val p = pages[i]
+        val pos = p.framePos(i)
+        if (worldX >= pos.x - tol && worldX <= pos.x + p.w + tol &&
+            worldY >= pos.y - tol && worldY <= pos.y + p.h + tol
+        ) return i
+    }
+    return null
+}
 
 @Serializable
 data class Document(

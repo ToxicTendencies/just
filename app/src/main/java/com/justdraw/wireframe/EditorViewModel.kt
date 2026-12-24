@@ -16,6 +16,7 @@ import com.justdraw.wireframe.model.BlockDef
 import com.justdraw.wireframe.model.Document
 import com.justdraw.wireframe.model.GroupInfo
 import com.justdraw.wireframe.model.Handle
+import com.justdraw.wireframe.model.FRAME_GAP
 import com.justdraw.wireframe.model.Page
 import com.justdraw.wireframe.model.PageTemplate
 import com.justdraw.wireframe.model.Palette
@@ -25,6 +26,8 @@ import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
 import com.justdraw.wireframe.model.boundsOfShapes
 import com.justdraw.wireframe.model.buildTemplateShapes
+import com.justdraw.wireframe.model.framePos
+import com.justdraw.wireframe.model.nextFramePos
 import com.justdraw.wireframe.model.newId
 import com.justdraw.wireframe.model.placeShape
 import com.justdraw.wireframe.model.snapTo
@@ -49,6 +52,21 @@ data class Guide(val vertical: Boolean, val pos: Float)
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/** Режим рисования: смешанный (распознавание с откатом в рисунок), только примитивы, только от руки. */
+enum class RecogMode { MIXED, PRIMITIVES, FREEHAND }
+
+fun RecogMode.title(): String = when (this) {
+    RecogMode.MIXED -> "Распознавать в фигуры"
+    RecogMode.PRIMITIVES -> "Только примитивы"
+    RecogMode.FREEHAND -> "От руки (без распознавания)"
+}
+
+fun RecogMode.chipLabel(): String = when (this) {
+    RecogMode.MIXED -> "Распозн."
+    RecogMode.PRIMITIVES -> "Только фигуры"
+    RecogMode.FREEHAND -> "От руки"
+}
+
 data class RecognitionNotice(
     val shapeId: String,
     val kind: ShapeKind,
@@ -67,7 +85,6 @@ data class EditorUi(
     val canvasSize: Size = Size.Zero,
     val grid: Boolean = true,
     val snap: Boolean = true,
-    val freehand: Boolean = false,
     /** Обрезать область холста по панелям интерфейса (чтобы контент не заходил под строку экранов). */
     val clipCanvas: Boolean = true,
     val customColors: List<Int> = emptyList(),
@@ -81,8 +98,11 @@ data class EditorUi(
     /** Точка (в мировых координатах), где пользователь тапнул для вставки текста. */
     val textAt: Offset? = null,
     /** Короткая подсказка о последнем распознавании штриха. */
-    val recognition: RecognitionNotice? = null
+    val recognition: RecognitionNotice? = null,
+    val recogMode: RecogMode = RecogMode.MIXED
 ) {
+    val freehand: Boolean get() = recogMode == RecogMode.FREEHAND
+
     val selectionBounds: Bounds? get() = boundsOfShapes(selectedShapes())
 
     /**
@@ -163,7 +183,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         EditorUi(
             grid = prefs.getBoolean("grid", true),
             snap = prefs.getBoolean("snap", true),
-            freehand = prefs.getBoolean("freehand", false),
+            recogMode = readRecogMode(prefs),
             clipCanvas = prefs.getBoolean("clipCanvas", true),
             customColors = readColors(prefs.getString(KEY_COLORS, null)),
             themeMode = readTheme(prefs.getString(KEY_THEME, null))
@@ -367,8 +387,21 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setFreehand(value: Boolean) {
-        prefs.edit().putBoolean("freehand", value).apply()
-        _ui.update { it.copy(freehand = value) }
+        setRecogMode(if (value) RecogMode.FREEHAND else RecogMode.MIXED)
+    }
+
+    fun setRecogMode(mode: RecogMode) {
+        prefs.edit().putString("recog_mode", mode.name).putBoolean("freehand", mode == RecogMode.FREEHAND).apply()
+        _ui.update { it.copy(recogMode = mode) }
+    }
+
+    fun cycleRecogMode() {
+        val next = when (_ui.value.recogMode) {
+            RecogMode.MIXED -> RecogMode.PRIMITIVES
+            RecogMode.PRIMITIVES -> RecogMode.FREEHAND
+            RecogMode.FREEHAND -> RecogMode.MIXED
+        }
+        setRecogMode(next)
     }
 
     fun setClipCanvas(value: Boolean) {
@@ -487,9 +520,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (hit != null) setTool(Tool.SELECT)
             return
         }
-        val forceFreehand = _ui.value.freehand
-        val shape = Recognizer.recognize(world, forceFreehand) ?: return
-        addShape(shape, recognition = if (!forceFreehand && shape.kind != ShapeKind.FREEHAND) {
+        val mode = _ui.value.recogMode
+        val shape = Recognizer.recognize(
+            world,
+            forceFreehand = mode == RecogMode.FREEHAND,
+            forcePrimitives = mode == RecogMode.PRIMITIVES
+        ) ?: return
+        addShape(shape, recognition = if (mode != RecogMode.FREEHAND && shape.kind != ShapeKind.FREEHAND) {
             RecognitionNotice(shapeId = shape.id, kind = shape.kind, rawWorldPoints = world)
         } else {
             null
@@ -1624,6 +1661,51 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         fitToScreen(1f)
     }
 
+    /** Добавить фрейм на бесконечном холсте, не меняя текущий редактируемый экран. */
+    fun addFrame(template: PageTemplate = PageTemplate.EMPTY) {
+        structural { doc ->
+            val n = doc.pages.size + 1
+            val base = if (template == PageTemplate.EMPTY) "Экран $n" else template.title
+            val taken = doc.pages.map { it.name }.toSet()
+            val name = if (base !in taken) base else "$base $n"
+            val ref = doc.pages.lastOrNull() ?: Page()
+            val pos = doc.nextFramePos()
+            val page = Page(
+                name = name,
+                w = ref.w,
+                h = ref.h,
+                shapes = buildTemplateShapes(template, ref.w, ref.h),
+                frameX = pos.x,
+                frameY = pos.y
+            )
+            doc.copy(pages = doc.pages + page)
+        }
+    }
+
+    /** Переместить фрейм по бесконечному холсту (без записи в историю — это раскладка). */
+    fun moveFrame(index: Int, x: Float, y: Float) {
+        val doc = _ui.value.doc
+        val page = doc.pages.getOrNull(index) ?: return
+        if (page.frameX == x && page.frameY == y) return
+        mutateDoc { d ->
+            if (index !in d.pages.indices) d
+            else d.copy(pages = d.pages.toMutableList().also {
+                it[index] = it[index].copy(frameX = x, frameY = y)
+            })
+        }
+    }
+
+    /** Переместить фрейм в авто-раскладку (сбросить ручную позицию). */
+    fun resetFramePosition(index: Int) {
+        val doc = _ui.value.doc
+        if (index !in doc.pages.indices) return
+        mutateDoc { d ->
+            d.copy(pages = d.pages.toMutableList().also {
+                it[index] = it[index].copy(frameX = null, frameY = null)
+            })
+        }
+    }
+
     fun prevPage() {
         val i = _ui.value.doc.safePageIndex()
         if (i > 0) selectPage(i - 1)
@@ -1636,7 +1718,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun duplicatePage(index: Int) {
         val page = _ui.value.doc.pages.getOrNull(index) ?: return
-        val copy = clonePage(page, "${page.name} копия")
+        val pos = page.framePos(index)
+        val copy = clonePage(page, "${page.name} копия").copy(
+            frameX = pos.x + page.w + FRAME_GAP,
+            frameY = pos.y
+        )
         structural { doc ->
             val pages = doc.pages.toMutableList()
             val at = (index + 1).coerceIn(0, pages.size)
@@ -1690,7 +1776,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 parent = g.parent?.let { groupIds[it] }
             )
         }
-        return Page(id = newId(), name = name, w = page.w, h = page.h, shapes = shapes, groups = groups)
+        return Page(
+            id = newId(),
+            name = name,
+            w = page.w,
+            h = page.h,
+            shapes = shapes,
+            groups = groups,
+            frameX = page.frameX,
+            frameY = page.frameY
+        )
     }
 
     fun selectPage(index: Int) {
@@ -1832,6 +1927,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
         private fun readTheme(raw: String?): ThemeMode =
             runCatching { ThemeMode.valueOf(raw ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM)
+
+        private fun readRecogMode(prefs: android.content.SharedPreferences): RecogMode {
+            val raw = prefs.getString("recog_mode", null)
+            if (raw != null) return runCatching { RecogMode.valueOf(raw) }.getOrDefault(RecogMode.MIXED)
+            return if (prefs.getBoolean("freehand", false)) RecogMode.FREEHAND else RecogMode.MIXED
+        }
     }
 }
 

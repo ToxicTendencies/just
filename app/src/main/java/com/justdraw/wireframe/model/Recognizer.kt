@@ -13,7 +13,7 @@ import kotlin.math.min
  */
 object Recognizer {
 
-    fun recognize(raw: List<Offset>, forceFreehand: Boolean): Shape? {
+    fun recognize(raw: List<Offset>, forceFreehand: Boolean, forcePrimitives: Boolean = false): Shape? {
         if (raw.size < 2) return null
         val smoothed = smooth(raw)
         val pts = resample(smoothed, 2f)
@@ -68,9 +68,20 @@ object Recognizer {
                 return polylineShape(ShapeKind.POLYGON, vertices, closed = true)
             }
             // Неуверенное распознавание — оставляем свободным контуром (downgrade).
+            if (forcePrimitives) {
+                val corner = estimateCorner(raw, b).coerceAtLeast(min(b.width, b.height) / 6f)
+                return closedShape(ShapeKind.RECT, b, corner = corner)
+            }
             return polylineShape(ShapeKind.FREEHAND, pts, closed = true)
         }
 
+        if (forcePrimitives) {
+            return if (chord > 8f) {
+                polylineShape(ShapeKind.LINE, listOf(first, last), closed = false)
+            } else {
+                closedShape(ShapeKind.RECT, b, corner = min(b.width, b.height) / 2f)
+            }
+        }
         return polylineShape(ShapeKind.FREEHAND, pts, closed = false)
     }
 
