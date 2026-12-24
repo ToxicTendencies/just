@@ -17,12 +17,14 @@ import com.justdraw.wireframe.model.Document
 import com.justdraw.wireframe.model.GroupInfo
 import com.justdraw.wireframe.model.Handle
 import com.justdraw.wireframe.model.Page
+import com.justdraw.wireframe.model.PageTemplate
 import com.justdraw.wireframe.model.Palette
 import com.justdraw.wireframe.model.Recognizer
 import com.justdraw.wireframe.model.Shape
 import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
 import com.justdraw.wireframe.model.boundsOfShapes
+import com.justdraw.wireframe.model.buildTemplateShapes
 import com.justdraw.wireframe.model.newId
 import com.justdraw.wireframe.model.placeShape
 import com.justdraw.wireframe.model.snapTo
@@ -46,6 +48,12 @@ import kotlin.math.round
 data class Guide(val vertical: Boolean, val pos: Float)
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+data class RecognitionNotice(
+    val shapeId: String,
+    val kind: ShapeKind,
+    val rawWorldPoints: List<Offset>
+)
 
 data class EditorUi(
     val loaded: Boolean = false,
@@ -71,7 +79,9 @@ data class EditorUi(
     /** Стек открытых групп (от внешней к внутренней) — для «хлебных крошек» над холстом. */
     val groupPath: List<String> = emptyList(),
     /** Точка (в мировых координатах), где пользователь тапнул для вставки текста. */
-    val textAt: Offset? = null
+    val textAt: Offset? = null,
+    /** Короткая подсказка о последнем распознавании штриха. */
+    val recognition: RecognitionNotice? = null
 ) {
     val selectionBounds: Bounds? get() = boundsOfShapes(selectedShapes())
 
@@ -329,7 +339,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         enteredGroups = emptyList()
         val prev = past.removeLastOrNull() ?: return
         future.addLast(_ui.value.doc)
-        _ui.update { it.copy(doc = prev, selection = emptySet(), marquee = null, guides = emptyList()) }
+        _ui.update { it.copy(doc = prev, selection = emptySet(), marquee = null, guides = emptyList(), recognition = null) }
         scheduleSave()
         refreshFlags()
     }
@@ -339,7 +349,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         enteredGroups = emptyList()
         val next = future.removeLastOrNull() ?: return
         past.addLast(_ui.value.doc)
-        _ui.update { it.copy(doc = next, selection = emptySet(), marquee = null, guides = emptyList()) }
+        _ui.update { it.copy(doc = next, selection = emptySet(), marquee = null, guides = emptyList(), recognition = null) }
         scheduleSave()
         refreshFlags()
     }
@@ -477,14 +487,37 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (hit != null) setTool(Tool.SELECT)
             return
         }
-        val shape = Recognizer.recognize(world, _ui.value.freehand) ?: return
-        addShape(shape)
+        val forceFreehand = _ui.value.freehand
+        val shape = Recognizer.recognize(world, forceFreehand) ?: return
+        addShape(shape, recognition = if (!forceFreehand && shape.kind != ShapeKind.FREEHAND) {
+            RecognitionNotice(shapeId = shape.id, kind = shape.kind, rawWorldPoints = world)
+        } else {
+            null
+        })
     }
 
-    fun addShape(shape: Shape) {
+    fun addShape(shape: Shape, recognition: RecognitionNotice? = null) {
         val normalized = normalizeNewShape(shape)
         structural { doc -> doc.mapCurrentPage { it.copy(shapes = it.shapes + normalized) } }
-        _ui.update { it.copy(selection = setOf(normalized.id)) }
+        val notice = recognition?.copy(shapeId = normalized.id)
+        _ui.update { it.copy(selection = setOf(normalized.id), recognition = notice) }
+    }
+
+    fun dismissRecognition() {
+        _ui.update { if (it.recognition == null) it else it.copy(recognition = null) }
+    }
+
+    fun revertRecognitionToFreehand() {
+        val notice = _ui.value.recognition ?: return
+        val free = Recognizer.recognize(notice.rawWorldPoints, forceFreehand = true) ?: return
+        val normalized = normalizeNewShape(free.copy(id = notice.shapeId))
+        structural { doc ->
+            doc.mapCurrentPage { page ->
+                val replaced = page.shapes.map { if (it.id == notice.shapeId) normalized else it }
+                if (replaced.any { it.id == notice.shapeId }) page.copy(shapes = replaced) else page
+            }
+        }
+        _ui.update { it.copy(selection = setOf(notice.shapeId), recognition = null) }
     }
 
     /** Новые фигуры — целые координаты, по сетке (если привязка включена). */
@@ -768,7 +801,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun select(id: String?) {
         val page = _ui.value.doc.page()
         val shape = id?.let { sid -> page.shapes.firstOrNull { it.id == sid } }
+        val keepNotice = _ui.value.recognition?.takeIf { n -> shape?.id == n.shapeId }
         selectHit(shape, page)
+        if (keepNotice == null) dismissRecognition()
     }
 
     /**
@@ -1507,6 +1542,66 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun distributeHorizontally() {
+        val ids = _ui.value.selection
+        val page = _ui.value.doc.page()
+        val selected = page.shapes.filter { it.id in ids }.sortedBy { it.x }
+        if (selected.size < 3) return
+        val left = selected.first().x
+        val right = selected.last().x + selected.last().w
+        val totalW = selected.sumOf { it.w.toDouble() }.toFloat()
+        val gap = ((right - left) - totalW) / (selected.size - 1)
+        var cursor = left
+        val targets = selected.associate { s ->
+            val nx = cursor
+            cursor += s.w + gap
+            s.id to nx
+        }
+        structural { doc ->
+            doc.mapCurrentPage { p ->
+                p.copy(shapes = p.shapes.map { s -> targets[s.id]?.let { s.copy(x = it) } ?: s })
+            }
+        }
+    }
+
+    fun distributeVertically() {
+        val ids = _ui.value.selection
+        val page = _ui.value.doc.page()
+        val selected = page.shapes.filter { it.id in ids }.sortedBy { it.y }
+        if (selected.size < 3) return
+        val top = selected.first().y
+        val bottom = selected.last().y + selected.last().h
+        val totalH = selected.sumOf { it.h.toDouble() }.toFloat()
+        val gap = ((bottom - top) - totalH) / (selected.size - 1)
+        var cursor = top
+        val targets = selected.associate { s ->
+            val ny = cursor
+            cursor += s.h + gap
+            s.id to ny
+        }
+        structural { doc ->
+            doc.mapCurrentPage { p ->
+                p.copy(shapes = p.shapes.map { s -> targets[s.id]?.let { s.copy(y = it) } ?: s })
+            }
+        }
+    }
+
+    fun makeSameWidth() {
+        val ids = _ui.value.selection
+        val page = _ui.value.doc.page()
+        val ref = page.shapes.lastOrNull { it.id in ids } ?: return
+        if (ids.size < 2) return
+        structural { doc -> doc.mapCurrentPage { p -> p.copy(shapes = p.shapes.map { if (it.id in ids) it.copy(w = ref.w) else it }) } }
+    }
+
+    fun makeSameHeight() {
+        val ids = _ui.value.selection
+        val page = _ui.value.doc.page()
+        val ref = page.shapes.lastOrNull { it.id in ids } ?: return
+        if (ids.size < 2) return
+        structural { doc -> doc.mapCurrentPage { p -> p.copy(shapes = p.shapes.map { if (it.id in ids) it.copy(h = ref.h) else it }) } }
+    }
+
     fun clearPage() {
         structural { doc -> doc.mapCurrentPage { it.copy(shapes = emptyList(), groups = emptyList()) } }
         select(null)
@@ -1514,12 +1609,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- экраны ----------
 
-    fun addPage() {
+    fun addPage(template: PageTemplate = PageTemplate.EMPTY) {
         structural { doc ->
             val n = doc.pages.size + 1
-            doc.copy(pages = doc.pages + Page(name = "Экран $n"), currentPage = doc.pages.size)
+            val base = if (template == PageTemplate.EMPTY) "Экран $n" else template.title
+            val taken = doc.pages.map { it.name }.toSet()
+            val name = if (base !in taken) base else "$base $n"
+            val old = doc.page()
+            val shapes = buildTemplateShapes(template, old.w, old.h)
+            val page = Page(name = name, w = old.w, h = old.h, shapes = shapes)
+            doc.copy(pages = doc.pages + page, currentPage = doc.pages.size)
         }
         select(null)
+        fitToScreen(1f)
     }
 
     fun prevPage() {

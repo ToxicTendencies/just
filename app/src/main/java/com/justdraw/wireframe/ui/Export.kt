@@ -65,13 +65,16 @@ suspend fun saveToGallery(context: Context, bitmap: Bitmap, displayName: String)
         var ok = false
         runCatching {
             resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                ok = true
+                ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
+        }.onFailure { ok = false }
+        if (ok) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            runCatching { resolver.delete(uri, null, null) }
         }
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
         ok
     }
 
@@ -168,9 +171,13 @@ suspend fun savePdfToDownloads(context: Context, file: File, displayName: String
                 file.inputStream().use { input -> input.copyTo(out) }
                 ok = true
             }
+        }.onFailure { ok = false }
+        if (ok) {
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            runCatching { resolver.delete(uri, null, null) }
         }
-        values.clear()
-        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
         ok
     }

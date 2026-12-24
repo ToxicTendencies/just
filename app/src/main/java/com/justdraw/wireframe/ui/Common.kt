@@ -66,6 +66,9 @@ fun TextInputDialog(
     label: String,
     initial: String,
     confirmLabel: String = "Готово",
+    dismissLabel: String = "Отмена",
+    singleLine: Boolean = true,
+    onValueChange: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -76,9 +79,14 @@ fun TextInputDialog(
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    text = it
+                    onValueChange?.invoke(it)
+                },
                 label = { Text(label) },
-                singleLine = true,
+                singleLine = singleLine,
+                minLines = if (singleLine) 1 else 2,
+                maxLines = if (singleLine) 1 else 5,
                 modifier = Modifier.fillMaxWidth()
             )
         },
@@ -86,7 +94,7 @@ fun TextInputDialog(
             TextButton(onClick = { onConfirm(text) }) { Text(confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(dismissLabel) }
         }
     )
 }

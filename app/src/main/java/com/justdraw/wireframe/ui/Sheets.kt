@@ -88,6 +88,36 @@ fun BlocksSheet(
     onPickImage: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("justdraw", 0) }
+    var query by remember { mutableStateOf("") }
+    var keepOpen by remember { mutableStateOf(false) }
+    var category by remember { mutableStateOf("Все") }
+    var recent by remember {
+        mutableStateOf(
+            prefs.getString("recent_blocks", "")?.split("\u0001")?.filter { it.isNotBlank() } ?: emptyList()
+        )
+    }
+    fun rememberRecent(label: String) {
+        val updated = (listOf(label) + recent.filter { it != label }).take(6)
+        recent = updated
+        prefs.edit().putString("recent_blocks", updated.joinToString("\u0001")).apply()
+    }
+    val categories = listOf("Все", "Базовое", "Текст", "Ввод", "Списки", "Навигация", "Медиа")
+    fun catFor(def: BlockDef): String = when (def.kind) {
+        ShapeKind.RECT, ShapeKind.LINE -> "Базовое"
+        ShapeKind.TEXT -> "Текст"
+        ShapeKind.BUTTON, ShapeKind.INPUT, ShapeKind.CHECKBOX, ShapeKind.TOGGLE -> "Ввод"
+        ShapeKind.CARD, ShapeKind.LIST_ITEM, ShapeKind.DIVIDER -> "Списки"
+        ShapeKind.NAVBAR -> "Навигация"
+        ShapeKind.IMAGE, ShapeKind.AVATAR -> "Медиа"
+        else -> "Базовое"
+    }
+    val filtered = BlockDefs.filter { def ->
+        (category == "Все" || catFor(def) == category) &&
+            (query.isBlank() || def.label.contains(query, ignoreCase = true))
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -97,25 +127,71 @@ fun BlocksSheet(
         ) {
             Text("Библиотека блоков", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Нажмите на блок — он появится на холсте. «Фото» откроет галерею",
+                "Нажмите — блок появится на холсте. Можно включить мульти-вставку.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Поиск блока") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                categories.forEach { c ->
+                    SmallChip(c, selected = category == c) { category = c }
+                }
+            }
+            if (recent.isNotEmpty() && query.isBlank() && category == "Все") {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Недавние:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    recent.forEach { label ->
+                        val def = BlockDefs.firstOrNull { it.label == label } ?: return@forEach
+                        SmallChip(label, selected = false) {
+                            if (def.kind == ShapeKind.IMAGE) {
+                                onDismiss()
+                                onPickImage()
+                            } else {
+                                rememberRecent(def.label)
+                                onPick(def)
+                                if (!keepOpen) onDismiss()
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Ставить несколько", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Switch(checked = keepOpen, onCheckedChange = { keepOpen = it })
+            }
+            Spacer(Modifier.height(8.dp))
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier.heightIn(max = 430.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(BlockDefs) { def ->
+                items(filtered) { def ->
                     BlockTile(def, measurer) {
                         if (def.kind == ShapeKind.IMAGE) {
                             onDismiss()
                             onPickImage()
                         } else {
+                            rememberRecent(def.label)
                             onPick(def)
-                            onDismiss()
+                            if (!keepOpen) onDismiss()
                         }
                     }
                 }
@@ -364,6 +440,13 @@ private fun PropertiesContent(
                 onChange = { v -> vm.updateSelectionLive { it.copy(strokeWidth = v) } },
                 onFinished = { vm.endLive() }
             )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallChip("1", abs(strokeWidthCommon - 1f) < 0.2f) { vm.updateSelectionCommit { it.copy(strokeWidth = 1f) } }
+                SmallChip("2", abs(strokeWidthCommon - 2f) < 0.2f) { vm.updateSelectionCommit { it.copy(strokeWidth = 2f) } }
+                SmallChip("4", abs(strokeWidthCommon - 4f) < 0.2f) { vm.updateSelectionCommit { it.copy(strokeWidth = 4f) } }
+                SmallChip("8", abs(strokeWidthCommon - 8f) < 0.2f) { vm.updateSelectionCommit { it.copy(strokeWidth = 8f) } }
+            }
         }
 
         if (single != null && supportsText(single.kind)) {
@@ -376,10 +459,18 @@ private fun PropertiesContent(
                     vm.updateSelectionLive { it.copy(text = v) }
                 },
                 label = { Text("Текст") },
-                singleLine = true,
+                singleLine = false,
+                minLines = 1,
+                maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
             )
-            TextButton(onClick = { vm.endLive() }) { Text("Применить текст") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SmallChip("Заголовок", abs(single.fontSize - 30f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 30f) } }
+                SmallChip("Подзаголовок", abs(single.fontSize - 22f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 22f) } }
+                SmallChip("Текст", abs(single.fontSize - 16f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 16f) } }
+                SmallChip("Подпись", abs(single.fontSize - 12f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 12f) } }
+            }
+            TextButton(onClick = { vm.endLive() }) { Text("Готово") }
         }
 
         Spacer(Modifier.height(10.dp))

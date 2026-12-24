@@ -71,14 +71,12 @@ data class Shape(
         copy(x = nx, y = ny, w = nw, h = nh)
 
     fun absPoints(): List<Offset> {
-        if (points.size < 4) return emptyList()
-        val out = ArrayList<Offset>(points.size / 2)
-        var i = 0
-        while (i + 1 < points.size) {
-            out.add(Offset(x + points[i] * w, y + points[i + 1] * h))
-            i += 2
+        val pts = ArrayList<Offset>(points.size)
+        for (i in 0 until points.size step 2) {
+            if (i + 1 >= points.size) break
+            pts.add(Offset(x + points[i] * w, y + points[i + 1] * h))
         }
-        return out
+        return pts
     }
 
     fun hitTest(px: Float, py: Float, tol: Float): Boolean {

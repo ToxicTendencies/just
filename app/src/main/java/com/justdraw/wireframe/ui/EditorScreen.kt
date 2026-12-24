@@ -9,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +26,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -82,7 +86,10 @@ import androidx.compose.ui.unit.sp
 import com.justdraw.wireframe.EditorUi
 import com.justdraw.wireframe.EditorViewModel
 import com.justdraw.wireframe.ThemeMode
+import com.justdraw.wireframe.model.Palette
+import com.justdraw.wireframe.model.ShapeKind
 import com.justdraw.wireframe.model.Tool
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -143,6 +150,15 @@ fun EditorScreen(vm: EditorViewModel) {
     var deleteProjectDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var aboutDialog by remember { mutableStateOf(false) }
+    var showOnboarding by remember { mutableStateOf(false) }
+    var templatePickerOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ui.loaded) {
+        if (ui.loaded) {
+            val prefs = context.getSharedPreferences("justdraw", 0)
+            if (!prefs.getBoolean("onboarding_done", false)) showOnboarding = true
+        }
+    }
     var textDialogOpen by remember { mutableStateOf(false) }
     var textEditId by remember { mutableStateOf<String?>(null) }
     var textInitial by remember { mutableStateOf("Текст") }
@@ -180,6 +196,19 @@ fun EditorScreen(vm: EditorViewModel) {
 
     fun safeName(name: String): String =
         name.replace(Regex("[^A-Za-zА-Яа-я0-9_-]+"), "_").trim('_').ifBlank { "screen" }
+
+    fun deleteSelectionWithUndo() {
+        val count = ui.selection.size
+        if (count == 0) return
+        vm.deleteSelected()
+        scope.launch {
+            val res = snackbar.showSnackbar(
+                message = if (count == 1) "Удалено" else "Удалено объектов: $count",
+                actionLabel = "Отменить"
+            )
+            if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo()
+        }
+    }
 
     fun export(share: Boolean) {
         menuOpen = false
@@ -326,6 +355,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     onRedo = { vm.redo() },
                     onGroup = { vm.groupSelection() },
                     onUngroup = { vm.ungroupSelection() },
+                    onToggleFreehand = { vm.setFreehand(!ui.freehand) },
                     onHide = {
                         zenHidden = true
                         zenLayersOpen = false
@@ -344,6 +374,24 @@ fun EditorScreen(vm: EditorViewModel) {
                             Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 8.dp)
                         }
                     )
+                    ui.recognition?.let { notice ->
+                        LaunchedEffect(notice.shapeId) {
+                            kotlinx.coroutines.delay(3500)
+                            if (vm.ui.value.recognition?.shapeId == notice.shapeId) vm.dismissRecognition()
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = if (!zenLayersOpen && ui.selection.isNotEmpty()) 88.dp else 24.dp)
+                        ) {
+                            RecognitionChip(
+                                notice = notice,
+                                onKeepAsDrawn = { vm.revertRecognitionToFreehand() },
+                                onUndo = { vm.undo() }
+                            )
+                        }
+                    }
+
                     if (!zenLayersOpen && ui.selection.isNotEmpty()) {
                         Box(
                             Modifier
@@ -357,9 +405,16 @@ fun EditorScreen(vm: EditorViewModel) {
                                 onDuplicate = { vm.duplicateSelected() },
                                 onForward = { vm.bringForward() },
                                 onBackward = { vm.sendBackward() },
+                                onFront = { vm.bringToFront() },
+                                onBack = { vm.sendToBack() },
                                 onGroup = { vm.groupSelection() },
                                 onUngroup = { vm.ungroupSelection() },
-                                onDelete = { vm.deleteSelected() }
+                                onAlign = { vm.alignSelection(it) },
+                                onDistributeH = { vm.distributeHorizontally() },
+                                onDistributeV = { vm.distributeVertically() },
+                                onSameW = { vm.makeSameWidth() },
+                                onSameH = { vm.makeSameHeight() },
+                                onDelete = { deleteSelectionWithUndo() }
                             )
                         }
                     }
@@ -442,24 +497,13 @@ fun EditorScreen(vm: EditorViewModel) {
                                     menuOpen = false
                                     showOverview = true
                                 }
-                                MenuItem("Полный экран") {
-                                    menuOpen = false
-                                    layersOpen = false
-                                    zen = true
-                                    zenHidden = false
-                                    vm.fitToScreen(1f)
-                                }
-                                MenuItem("Вписать в экран") {
-                                    menuOpen = false
-                                    vm.resetView()
-                                }
-                                MenuItem("Холст и сетка…") {
-                                    menuOpen = false
-                                    showSettings = true
-                                }
                                 MenuItem("Слои…") {
                                     menuOpen = false
                                     layersOpen = true
+                                }
+                                MenuItem("Вставить экран", enabled = vm.hasPageClipboard()) {
+                                    menuOpen = false
+                                    vm.pastePage()
                                 }
                                 MenuItem("Выделить всё") {
                                     menuOpen = false
@@ -470,21 +514,23 @@ fun EditorScreen(vm: EditorViewModel) {
                                     pickImage()
                                 }
                                 HorizontalDivider()
-                                MenuItem("Поделиться PNG") { export(true) }
-                                MenuItem("Сохранить в галерею") { export(false) }
-                                MenuItem("Поделиться всеми экранами") { exportAll(true) }
-                                MenuItem("Сохранить все экраны") { exportAll(false) }
-                                MenuItem("Поделиться PDF") { exportPdfFile(true) }
-                                MenuItem("Сохранить PDF в Загрузки") { exportPdfFile(false) }
-                                MenuItem("Вставить экран", enabled = vm.hasPageClipboard()) {
-                                    menuOpen = false
-                                    vm.pastePage()
-                                }
-                                MenuItem("Очистить экран") {
-                                    menuOpen = false
-                                    clearDialog = true
-                                }
+
+                                MenuItem("Поделиться PNG") { menuOpen = false; export(true) }
+                                MenuItem("Сохранить PNG в галерею") { menuOpen = false; export(false) }
+                                MenuItem("Поделиться PDF") { menuOpen = false; exportPdfFile(true) }
+                                MenuItem("Сохранить PDF в Загрузки") { menuOpen = false; exportPdfFile(false) }
+                                MenuItem("Поделиться всеми экранами") { menuOpen = false; exportAll(true) }
+                                MenuItem("Сохранить все экраны") { menuOpen = false; exportAll(false) }
                                 HorizontalDivider()
+
+                                MenuItem("Вписать в экран") {
+                                    menuOpen = false
+                                    vm.resetView()
+                                }
+                                MenuItem("Холст и сетка…") {
+                                    menuOpen = false
+                                    showSettings = true
+                                }
                                 MenuCheckItem("Сетка", ui.grid) {
                                     vm.setGrid(!ui.grid)
                                     menuOpen = false
@@ -498,6 +544,7 @@ fun EditorScreen(vm: EditorViewModel) {
                                     menuOpen = false
                                 }
                                 HorizontalDivider()
+
                                 MenuCheckItem("Тема: системная", ui.themeMode == ThemeMode.SYSTEM) {
                                     vm.setThemeMode(ThemeMode.SYSTEM)
                                     menuOpen = false
@@ -511,6 +558,7 @@ fun EditorScreen(vm: EditorViewModel) {
                                     menuOpen = false
                                 }
                                 HorizontalDivider()
+
                                 MenuItem("Переименовать проект") {
                                     menuOpen = false
                                     renameProjectDialog = true
@@ -523,13 +571,18 @@ fun EditorScreen(vm: EditorViewModel) {
                                     menuOpen = false
                                     aboutDialog = true
                                 }
+                                HorizontalDivider()
+                                MenuItem("Очистить экран") {
+                                    menuOpen = false
+                                    clearDialog = true
+                                }
                             }
                         }
                     }
                     PagesRow(
                         ui = ui,
                         onSelect = { vm.selectPage(it) },
-                        onAdd = { vm.addPage() },
+                        onAdd = { templatePickerOpen = true },
                         onAll = { showOverview = true },
                         onLongPress = { pageMenuIndex = it }
                     )
@@ -557,6 +610,14 @@ fun EditorScreen(vm: EditorViewModel) {
                         ZenBtn(TextIcon, "Текст", active = ui.tool == Tool.TEXT) {
                             vm.setTool(Tool.TEXT)
                         }
+
+                        if (ui.tool == Tool.DRAW) {
+                            ModeChip(
+                                text = if (ui.freehand) "От руки" else "Распозн.",
+                                active = ui.freehand,
+                                onClick = { vm.setFreehand(!ui.freehand) }
+                            )
+                        }
                         if (ui.canGroupSelection()) {
                             ZenBtn(GroupIcon, "Группировать") { vm.groupSelection() }
                         }
@@ -573,8 +634,33 @@ fun EditorScreen(vm: EditorViewModel) {
                 }
 
                 // Контекстные действия выделения — как в zen, над нижним краем.
+                ui.recognition?.let { notice ->
+                    LaunchedEffect(notice.shapeId) {
+                        kotlinx.coroutines.delay(3500)
+                        if (vm.ui.value.recognition?.shapeId == notice.shapeId) vm.dismissRecognition()
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (!layersOpen && ui.selection.isNotEmpty()) 148.dp else 24.dp)
+                    ) {
+                        RecognitionChip(
+                            notice = notice,
+                            onKeepAsDrawn = { vm.revertRecognitionToFreehand() },
+                            onUndo = { vm.undo() }
+                        )
+                    }
+                }
+
                 if (!layersOpen && ui.selection.isNotEmpty()) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        QuickPropsBar(ui = ui, vm = vm)
+                        Spacer(Modifier.height(8.dp))
                         SelectionBar(
                             canGroup = ui.canGroupSelection(),
                             canUngroup = ui.selectedGroup != null,
@@ -582,9 +668,16 @@ fun EditorScreen(vm: EditorViewModel) {
                             onDuplicate = { vm.duplicateSelected() },
                             onForward = { vm.bringForward() },
                             onBackward = { vm.sendBackward() },
+                            onFront = { vm.bringToFront() },
+                            onBack = { vm.sendToBack() },
                             onGroup = { vm.groupSelection() },
                             onUngroup = { vm.ungroupSelection() },
-                            onDelete = { vm.deleteSelected() }
+                            onAlign = { vm.alignSelection(it) },
+                            onDistributeH = { vm.distributeHorizontally() },
+                            onDistributeV = { vm.distributeVertically() },
+                            onSameW = { vm.makeSameWidth() },
+                            onSameH = { vm.makeSameHeight() },
+                            onDelete = { deleteSelectionWithUndo() }
                         )
                     }
                 }
@@ -593,28 +686,23 @@ fun EditorScreen(vm: EditorViewModel) {
                     SnackbarHost(snackbar)
                 }
 
-                // Слои справа — та же полоса/панель, что в zen (заголовок разворачивает и сворачивает).
+                // Слои справа — компактная полоса; нажатие открывает bottom sheet со всеми слоями.
                 ZenLayersPanel(
                     vm = vm,
                     ui = ui,
-                    expanded = layersOpen,
+                    expanded = false,
                     onExpand = { layersOpen = true },
                     onCollapse = { layersOpen = false },
-                    modifier = if (layersOpen) {
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(
-                                top = topStripH + 8.dp,
-                                bottom = if (ui.selection.isNotEmpty()) 80.dp else 8.dp
-                            )
-                    } else {
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = topStripH + 8.dp, end = 8.dp)
-                    }
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = topStripH + 8.dp, end = 8.dp)
                 )
             }
         }
+    }
+
+    if (layersOpen) {
+        LayersSheet(vm = vm, ui = ui, onDismiss = { layersOpen = false })
     }
 
     if (showBlocks) {
@@ -639,6 +727,16 @@ fun EditorScreen(vm: EditorViewModel) {
         CanvasSettingsSheet(vm = vm, ui = ui, onDismiss = { showSettings = false })
     }
 
+    if (templatePickerOpen) {
+        TemplatePickerDialog(
+            onDismiss = { templatePickerOpen = false },
+            onPick = { template ->
+                templatePickerOpen = false
+                vm.addPage(template)
+            }
+        )
+    }
+
     if (renameProjectDialog) {
         TextInputDialog(
             title = "Название проекта",
@@ -658,6 +756,10 @@ fun EditorScreen(vm: EditorViewModel) {
             title = if (editId == null) "Добавить текст" else "Изменить текст",
             label = "Текст",
             initial = textInitial,
+            confirmLabel = "Готово",
+            dismissLabel = "Отмена",
+            singleLine = false,
+            onValueChange = if (editId != null) { { value -> vm.updateShapeText(editId, value) } } else null,
             onDismiss = {
                 textDialogOpen = false
                 if (textEditId == null) vm.clearTextAt()
@@ -780,6 +882,29 @@ fun EditorScreen(vm: EditorViewModel) {
         )
     }
 
+    if (showOnboarding) {
+        AlertDialog(
+            onDismissRequest = {
+                showOnboarding = false
+                context.getSharedPreferences("justdraw", 0).edit().putBoolean("onboarding_done", true).apply()
+            },
+            title = { Text("Быстрый старт") },
+            text = {
+                Text(
+                    "1. Рисуйте пальцем — фигуры распознаются автоматически.\n" +
+                    "2. Двумя пальцами двигайте и масштабируйте холст.\n" +
+                    "3. Тап по фигуре — выделение и правка. Двойной тап по группе — войти внутрь."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showOnboarding = false
+                    context.getSharedPreferences("justdraw", 0).edit().putBoolean("onboarding_done", true).apply()
+                }) { Text("Понятно") }
+            }
+        )
+    }
+
     if (aboutDialog) {
         AlertDialog(
             onDismissRequest = { aboutDialog = false },
@@ -827,6 +952,7 @@ private fun ZenOverlay(
     onRedo: () -> Unit,
     onGroup: () -> Unit,
     onUngroup: () -> Unit,
+    onToggleFreehand: () -> Unit,
     onHide: () -> Unit
 ) {
     Box(Modifier.fillMaxSize()) {
@@ -874,6 +1000,14 @@ private fun ZenOverlay(
                     ZenBtn(PencilIcon, "Рисовать", active = ui.tool == Tool.DRAW, onClick = onDraw)
                     ZenBtn(CursorIcon, "Выбор", active = ui.tool == Tool.SELECT, onClick = onSelect)
                     ZenBtn(TextIcon, "Текст", active = ui.tool == Tool.TEXT, onClick = onText)
+
+                    if (ui.tool == Tool.DRAW) {
+                        ModeChip(
+                            text = if (ui.freehand) "От руки" else "Распозн.",
+                            active = ui.freehand,
+                            onClick = onToggleFreehand
+                        )
+                    }
                     if (ui.canGroupSelection()) {
                         ZenBtn(GroupIcon, "Группировать", onClick = onGroup)
                     }
@@ -939,6 +1073,158 @@ private fun ZenBtn(
 
 /** Контекстная панель над доком: действия с выделением (как в Figma). */
 @Composable
+private fun ModeChip(text: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        Text(text, fontSize = 11.sp, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun RecognitionChip(
+    notice: com.justdraw.wireframe.RecognitionNotice,
+    onKeepAsDrawn: () -> Unit,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = when (notice.kind) {
+        com.justdraw.wireframe.model.ShapeKind.RECT -> "Прямоугольник"
+        com.justdraw.wireframe.model.ShapeKind.ELLIPSE -> "Овал"
+        com.justdraw.wireframe.model.ShapeKind.LINE -> "Линия"
+        com.justdraw.wireframe.model.ShapeKind.POLYGON -> "Многоугольник"
+        com.justdraw.wireframe.model.ShapeKind.FREEHAND -> "Рисунок"
+        com.justdraw.wireframe.model.ShapeKind.TEXT -> "Текст"
+        com.justdraw.wireframe.model.ShapeKind.BUTTON -> "Кнопка"
+        com.justdraw.wireframe.model.ShapeKind.INPUT -> "Поле ввода"
+        com.justdraw.wireframe.model.ShapeKind.CHECKBOX -> "Чекбокс"
+        com.justdraw.wireframe.model.ShapeKind.TOGGLE -> "Переключатель"
+        com.justdraw.wireframe.model.ShapeKind.IMAGE -> "Изображение"
+        com.justdraw.wireframe.model.ShapeKind.AVATAR -> "Аватар"
+        com.justdraw.wireframe.model.ShapeKind.CARD -> "Карточка"
+        com.justdraw.wireframe.model.ShapeKind.LIST_ITEM -> "Элемент списка"
+        com.justdraw.wireframe.model.ShapeKind.NAVBAR -> "Навбар"
+        com.justdraw.wireframe.model.ShapeKind.DIVIDER -> "Разделитель"
+    }
+    androidx.compose.material3.Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 6.dp,
+        shadowElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text("Распознано: $label", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+            TextButton(onClick = onKeepAsDrawn) { Text("Как нарисовано", fontSize = 12.sp) }
+            TextButton(onClick = onUndo) { Text("Отменить", fontSize = 12.sp) }
+        }
+    }
+}
+
+@Composable
+private fun QuickPropsBar(ui: EditorUi, vm: EditorViewModel) {
+    val page = ui.doc.page()
+    val shapes = page.shapes.filter { it.id in ui.selection && !it.locked && !it.hidden }
+    if (shapes.isEmpty()) return
+    val ref = shapes.last()
+    val canFill = shapes.any {
+        it.kind != ShapeKind.LINE && it.kind != ShapeKind.FREEHAND && it.kind != ShapeKind.POLYGON
+    }
+    val canCorner = shapes.any {
+        it.kind == ShapeKind.RECT || it.kind == ShapeKind.BUTTON || it.kind == ShapeKind.INPUT ||
+            it.kind == ShapeKind.CARD || it.kind == ShapeKind.IMAGE
+    }
+    val canText = shapes.any {
+        it.kind == ShapeKind.TEXT || it.kind == ShapeKind.BUTTON || it.kind == ShapeKind.INPUT ||
+            it.kind == ShapeKind.CHECKBOX
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        tonalElevation = 4.dp,
+        shadowElevation = 3.dp
+    ) {
+        Row(
+            Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (canFill) {
+                val swatches = listOf(
+                    Palette.Ink, Palette.White, Palette.LightFill, Palette.Blue,
+                    Palette.Green, Palette.Orange, Palette.Red, Palette.Purple
+                )
+                swatches.forEach { c ->
+                    val selected = ref.fill == c
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(c))
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                CircleShape
+                            )
+                            .clickable {
+                                vm.updateSelectionCommit { s ->
+                                    if (s.kind == ShapeKind.LINE || s.kind == ShapeKind.FREEHAND || s.kind == ShapeKind.POLYGON) s
+                                    else s.copy(fill = c)
+                                }
+                            }
+                    )
+                }
+                QuickDivider()
+            }
+            listOf(1f, 2f, 4f, 8f).forEach { w ->
+                SmallChip(w.toInt().toString(), abs(ref.strokeWidth - w) < 0.2f) {
+                    vm.updateSelectionCommit { it.copy(strokeWidth = w) }
+                }
+            }
+            if (canCorner) {
+                QuickDivider()
+                SmallChip("0", ref.corner < 1f) { vm.updateSelectionCommit { it.copy(corner = 0f) } }
+                SmallChip("8", abs(ref.corner - 8f) < 1f) { vm.updateSelectionCommit { it.copy(corner = 8f) } }
+                SmallChip("16", abs(ref.corner - 16f) < 1f) { vm.updateSelectionCommit { it.copy(corner = 16f) } }
+                val maxCorner = minOf(ref.w, ref.h) / 2f
+                SmallChip("Круг", maxCorner > 1f && ref.corner >= maxCorner - 1f) {
+                    vm.updateSelectionCommit { it.copy(corner = minOf(it.w, it.h) / 2f) }
+                }
+            }
+            if (canText) {
+                QuickDivider()
+                SmallChip("30", abs(ref.fontSize - 30f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 30f) } }
+                SmallChip("22", abs(ref.fontSize - 22f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 22f) } }
+                SmallChip("16", abs(ref.fontSize - 16f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 16f) } }
+                SmallChip("12", abs(ref.fontSize - 12f) < 1f) { vm.updateSelectionCommit { it.copy(fontSize = 12f) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickDivider() {
+    Box(
+        Modifier
+            .width(1.dp)
+            .height(22.dp)
+            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+    )
+}
+
+@Composable
 private fun SelectionBar(
     canGroup: Boolean,
     canUngroup: Boolean,
@@ -946,10 +1232,18 @@ private fun SelectionBar(
     onDuplicate: () -> Unit,
     onForward: () -> Unit,
     onBackward: () -> Unit,
+    onFront: () -> Unit,
+    onBack: () -> Unit,
     onGroup: () -> Unit,
     onUngroup: () -> Unit,
+    onAlign: (com.justdraw.wireframe.AlignMode) -> Unit,
+    onDistributeH: () -> Unit,
+    onDistributeV: () -> Unit,
+    onSameW: () -> Unit,
+    onSameH: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var more by remember { mutableStateOf(false) }
     Row(
         Modifier
             .shadow(10.dp, RoundedCornerShape(16.dp))
@@ -959,20 +1253,37 @@ private fun SelectionBar(
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        BarAction(TuneIcon, "Свойства", onClick = onProps)
         BarAction(DuplicateIcon, "Дублировать", onClick = onDuplicate)
+        BarAction(TuneIcon, "Свойства", onClick = onProps)
         BarDivider()
-        BarAction(ForwardIcon, "На передний план", onClick = onForward)
-        BarAction(BackwardIcon, "На задний план", onClick = onBackward)
-        if (canGroup) BarAction(GroupIcon, "Группировать", onClick = onGroup)
-        if (canUngroup) BarAction(UngroupIcon, "Разгруппировать", onClick = onUngroup)
-        BarDivider()
-        BarAction(
-            DeleteIcon,
-            "Удалить",
-            tint = MaterialTheme.colorScheme.error,
-            onClick = onDelete
-        )
+        Box {
+            BarAction(Icons.Default.MoreVert, "Ещё", onClick = { more = true })
+            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                DropdownMenuItem(text = { Text("На передний план") }, onClick = { onFront(); more = false })
+                DropdownMenuItem(text = { Text("Вперёд") }, onClick = { onForward(); more = false })
+                DropdownMenuItem(text = { Text("Назад") }, onClick = { onBackward(); more = false })
+                DropdownMenuItem(text = { Text("На задний план") }, onClick = { onBack(); more = false })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Выровнять влево") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.LEFT); more = false })
+                DropdownMenuItem(text = { Text("По центру (гор.)") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.CENTER_H); more = false })
+                DropdownMenuItem(text = { Text("Выровнять вправо") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.RIGHT); more = false })
+                DropdownMenuItem(text = { Text("Выровнять вверх") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.TOP); more = false })
+                DropdownMenuItem(text = { Text("По центру (верт.)") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.CENTER_V); more = false })
+                DropdownMenuItem(text = { Text("Выровнять вниз") }, onClick = { onAlign(com.justdraw.wireframe.AlignMode.BOTTOM); more = false })
+                DropdownMenuItem(text = { Text("Распределить по горизонтали") }, onClick = { onDistributeH(); more = false })
+                DropdownMenuItem(text = { Text("Распределить по вертикали") }, onClick = { onDistributeV(); more = false })
+                DropdownMenuItem(text = { Text("Одинаковая ширина") }, onClick = { onSameW(); more = false })
+                DropdownMenuItem(text = { Text("Одинаковая высота") }, onClick = { onSameH(); more = false })
+                HorizontalDivider()
+                if (canGroup) DropdownMenuItem(text = { Text("Сгруппировать") }, onClick = { onGroup(); more = false })
+                if (canUngroup) DropdownMenuItem(text = { Text("Разгруппировать") }, onClick = { onUngroup(); more = false })
+                if (canGroup || canUngroup) HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                    onClick = { onDelete(); more = false }
+                )
+            }
+        }
     }
 }
 
@@ -983,7 +1294,7 @@ private fun BarAction(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
@@ -1046,8 +1357,9 @@ private fun PagesRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val current = ui.doc.safePageIndex()
-        val listState = rememberLazyListState()
-        LaunchedEffect(current, ui.doc.pages.size) {
+        // Состояние прокрутки живёт на проект: при добавлении/удалении экранов позиция не сбрасывается.
+        val listState = remember(ui.currentProjectId) { LazyListState() }
+        LaunchedEffect(current, ui.doc.pages.size, ui.doc.pages.joinToString { it.id }) {
             if (ui.doc.pages.isEmpty()) return@LaunchedEffect
             // Дожидаемся первой раскладки, чтобы не дёргать строку без нужды.
             if (listState.layoutInfo.visibleItemsInfo.isEmpty()) withFrameNanos { }

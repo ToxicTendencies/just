@@ -40,27 +40,34 @@ object Recognizer {
         val diag = hypot(b.width, b.height)
 
         if (closed && b.width > 10f && b.height > 10f) {
+            val eScore = ellipseScore(pts, b)
+            val rScore = rectScore(pts, b)
+            val corners = sharpCornerCount(pts, b)
             // Прямоугольник — главный приоритет.
             if (looksLikeRect(pts, b)) {
                 return closedShape(ShapeKind.RECT, b, corner = estimateCorner(raw, b))
             }
             // Шумный прямоугольник: контур идёт вдоль сторон, а углы острые.
-            if (rectScore(pts, b) >= 0.60f && sharpCornerCount(pts, b) >= 3) {
+            if (rScore >= 0.60f && corners >= 3) {
                 return closedShape(ShapeKind.RECT, b, corner = estimateCorner(raw, b))
             }
-            // Круг — только если контур действительно круглый (углов нет).
-            if (ellipseScore(pts, b) <= 0.13f) {
+            // Круг/овал рисуем как скруглённый прямоугольник (по предпочтению пользователя).
+            // Порог мягче для явно круглых контуров без углов, строже — для сомнительных.
+            val circleLike = eScore <= 0.13f || (eScore <= 0.18f && corners <= 1 && rScore < 0.72f)
+            if (circleLike) {
                 return closedShape(
                     ShapeKind.RECT,
                     b,
                     corner = min(b.width, b.height) / 2f
                 )
             }
-            // Многоугольник — только если контур явно угловатый.
+            // Многоугольник — только если контур явно угловатый и упрощение уверенное.
             val vertices = simplifyClosed(pts, max(2f, diag * 0.06f))
-            if (vertices.size in 3..12) {
+            val polyConfident = vertices.size in 3..8 && corners >= 2
+            if (polyConfident) {
                 return polylineShape(ShapeKind.POLYGON, vertices, closed = true)
             }
+            // Неуверенное распознавание — оставляем свободным контуром (downgrade).
             return polylineShape(ShapeKind.FREEHAND, pts, closed = true)
         }
 

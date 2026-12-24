@@ -61,6 +61,7 @@ fun PagesOverview(
     var menuIndex by remember { mutableStateOf<Int?>(null) }
     var renameIndex by remember { mutableStateOf<Int?>(null) }
     var deleteIndex by remember { mutableStateOf<Int?>(null) }
+    var templateOpen by remember { mutableStateOf(false) }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
@@ -82,7 +83,7 @@ fun PagesOverview(
                 TextButton(onClick = { vm.pastePage() }, enabled = vm.hasPageClipboard()) {
                     Text("Вставить")
                 }
-                IconButton(onClick = { vm.addPage() }) {
+                IconButton(onClick = { templateOpen = true }) {
                     Icon(Icons.Default.Add, contentDescription = "Новый экран")
                 }
             }
@@ -191,6 +192,17 @@ fun PagesOverview(
             onConfirm = {
                 vm.deletePage(index)
                 deleteIndex = null
+            }
+        )
+    }
+
+    if (templateOpen) {
+        TemplatePickerDialog(
+            onDismiss = { templateOpen = false },
+            onPick = { template ->
+                templateOpen = false
+                vm.addPage(template)
+                onClose()
             }
         )
     }
